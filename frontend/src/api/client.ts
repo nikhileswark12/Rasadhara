@@ -1,3 +1,4 @@
+import { demoApi } from "./demoStore";
 import type {
   AIDiscoverResponse,
   BatchDetail,
@@ -14,31 +15,113 @@ import type {
   RestaurantMenuResponse,
 } from "./types";
 
-async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
-    headers: { "Content-Type": "application/json", ...(init?.headers || {}) },
-    ...init,
-  });
-  if (!res.ok) {
-    let detail = `HTTP ${res.status}`;
-    try {
-      const body = await res.json();
-      detail = body.detail || detail;
-    } catch {
-      // ignore parse failure
-    }
-    throw new Error(detail);
+const RAW_API_URL = (import.meta.env.VITE_API_URL || "").trim().replace(/\/+$/, "");
+const SHOULD_TRY_LIVE = Boolean(RAW_API_URL) || import.meta.env.DEV;
+
+let demoMode = !SHOULD_TRY_LIVE;
+const demoListeners = new Set<(active: boolean) => void>();
+
+export function isDemoModeActive(): boolean {
+  return demoMode;
+}
+
+export function subscribeDemoMode(listener: (active: boolean) => void): () => void {
+  demoListeners.add(listener);
+  return () => {
+    demoListeners.delete(listener);
+  };
+}
+
+function activateDemoMode(): void {
+  if (!demoMode) {
+    demoMode = true;
+    demoListeners.forEach((fn) => fn(true));
   }
-  return res.json() as Promise<T>;
+}
+
+export function getApiBaseUrl(): string {
+  return RAW_API_URL;
+}
+
+export function getWebSocketUrl(batchId: number): string | null {
+  if (demoMode || !SHOULD_TRY_LIVE) return null;
+  if (RAW_API_URL) {
+    const wsBase = RAW_API_URL.replace(/^https:\/\//i, "wss://").replace(/^http:\/\//i, "ws://");
+    return `${wsBase}/ws/batches/${batchId}`;
+  }
+  if (typeof window === "undefined") return null;
+  const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+  return `${protocol}//${window.location.host}/ws/batches/${batchId}`;
+}
+
+async function apiFetchWithFallback<T>(
+  path: string,
+  fallbackFn: () => T,
+  init?: RequestInit
+): Promise<T> {
+  if (demoMode || !SHOULD_TRY_LIVE) {
+    activateDemoMode();
+    return fallbackFn();
+  }
+
+  try {
+    const res = await fetch(`${RAW_API_URL}${path}`, {
+      headers: { "Content-Type": "application/json", ...(init?.headers || {}) },
+      ...init,
+    });
+
+    const contentType = res.headers.get("content-type") || "";
+    if (!contentType.includes("application/json")) {
+      activateDemoMode();
+      return fallbackFn();
+    }
+
+    if (!res.ok) {
+      if (res.status >= 500 || res.status === 404) {
+        activateDemoMode();
+        return fallbackFn();
+      }
+      let detail = `HTTP ${res.status}`;
+      try {
+        const body = await res.json();
+        detail = body.detail || detail;
+      } catch {
+        // ignore parse failure
+      }
+      throw new Error(detail);
+    }
+
+    return (await res.json()) as T;
+  } catch (err) {
+    if (err instanceof TypeError || (err instanceof Error && err.message.startsWith("Failed to fetch"))) {
+      activateDemoMode();
+      return fallbackFn();
+    }
+    if (err instanceof SyntaxError) {
+      activateDemoMode();
+      return fallbackFn();
+    }
+    throw err;
+  }
 }
 
 export const api = {
-  getPods: () => apiFetch<CampusPod[]>("/api/pods"),
+  getPods: () => apiFetchWithFallback<CampusPod[]>("/api/pods", () => demoApi.getPods()),
   getBatches: (podCode?: string) =>
-    apiFetch<BatchSummary[]>(podCode ? `/api/batches?pod_code=${encodeURIComponent(podCode)}` : "/api/batches"),
-  getBatchDetail: (batchId: number) => apiFetch<BatchDetail>(`/api/batches/${batchId}`),
+    apiFetchWithFallback<BatchSummary[]>(
+      podCode ? `/api/batches?pod_code=${encodeURIComponent(podCode)}` : "/api/batches",
+      () => demoApi.getBatches(podCode)
+    ),
+  getBatchDetail: (batchId: number) =>
+    apiFetchWithFallback<BatchDetail>(
+      `/api/batches/${batchId}`,
+      () => demoApi.getBatchDetail(batchId)
+    ),
   getRestaurantMenu: (restaurantId: string) =>
-    apiFetch<RestaurantMenuResponse>(`/api/restaurants/${encodeURIComponent(restaurantId)}/menu`),
+    apiFetchWithFallback<RestaurantMenuResponse>(
+      `/api/restaurants/${encodeURIComponent(restaurantId)}/menu`,
+      () => demoApi.getRestaurantMenu(restaurantId)
+    ),
   joinBatch: (
     batchId: number,
     payload: {
@@ -47,54 +130,103 @@ export const api = {
       items: { mcp_item_id: string; quantity: number }[];
     }
   ) =>
-    apiFetch<{ batch: BatchSummary; order: PodOrder; pickup_token: PickupToken; traces: MCPTraceEntry[] }>(
+    apiFetchWithFallback<{
+      batch: BatchSummary;
+      order: PodOrder;
+      pickup_token: PickupToken;
+      traces: MCPTraceEntry[];
+    }>(
       `/api/batches/${batchId}/join`,
+      () => demoApi.joinBatch(batchId, payload),
       {
         method: "POST",
         body: JSON.stringify(payload),
       }
     ),
   simulateNeighborOrder: (batchId: number) =>
-    apiFetch<{ batch: BatchSummary; order: PodOrder; pickup_token: PickupToken; traces: MCPTraceEntry[] }>(
+    apiFetchWithFallback<{
+      batch: BatchSummary;
+      order: PodOrder;
+      pickup_token: PickupToken;
+      traces: MCPTraceEntry[];
+    }>(
       `/api/batches/${batchId}/simulate-neighbor`,
+      () => demoApi.simulateNeighborOrder(batchId),
       { method: "POST" }
     ),
   triggerFallback: (
     batchId: number,
-    payload: { strategy: "EXTEND_10M" | "MERGE_POD" | "CANCEL_REFUND"; target_batch_id?: number; reason?: string }
+    payload: {
+      strategy: "EXTEND_10M" | "MERGE_POD" | "CANCEL_REFUND";
+      target_batch_id?: number;
+      reason?: string;
+    }
   ) =>
-    apiFetch<{ batch: BatchSummary; affected_orders: number; message: string; traces: MCPTraceEntry[] }>(
+    apiFetchWithFallback<{
+      batch: BatchSummary;
+      affected_orders: number;
+      message: string;
+      traces: MCPTraceEntry[];
+    }>(
       `/api/batches/${batchId}/fallback`,
+      () => demoApi.triggerFallback(batchId, payload),
       {
         method: "POST",
         body: JSON.stringify(payload),
       }
     ),
   sendUpiSplit: (orderId: number) =>
-    apiFetch<PodOrder>(`/api/orders/${orderId}/upi-split`, { method: "POST" }),
+    apiFetchWithFallback<PodOrder>(
+      `/api/orders/${orderId}/upi-split`,
+      () => demoApi.sendUpiSplit(orderId),
+      { method: "POST" }
+    ),
   markOrderPaid: (orderId: number) =>
-    apiFetch<PodOrder>(`/api/orders/${orderId}/mark-paid`, { method: "POST" }),
+    apiFetchWithFallback<PodOrder>(
+      `/api/orders/${orderId}/mark-paid`,
+      () => demoApi.markOrderPaid(orderId),
+      { method: "POST" }
+    ),
   aiDiscover: (payload: {
     prompt: string;
     pod_code?: string;
     max_budget_per_person_inr?: number;
     dietary_tags?: DietaryTag[];
   }) =>
-    apiFetch<AIDiscoverResponse>("/api/ai/discover", {
-      method: "POST",
-      body: JSON.stringify(payload),
-    }),
+    apiFetchWithFallback<AIDiscoverResponse>(
+      "/api/ai/discover",
+      () => demoApi.aiDiscover(payload),
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }
+    ),
   getPickupTracking: (batchId: number) =>
-    apiFetch<PickupTrackingResponse>(`/api/pickup/${batchId}`),
+    apiFetchWithFallback<PickupTrackingResponse>(
+      `/api/pickup/${batchId}`,
+      () => demoApi.getPickupTracking(batchId)
+    ),
   verifyPickup: (payload: { token_code?: string; handover_pin?: string; qr_hash?: string }) =>
-    apiFetch<PickupVerifyResponse>("/api/pickup/verify", {
-      method: "POST",
-      body: JSON.stringify(payload),
-    }),
-  getOpsOverview: () => apiFetch<OpsOverviewResponse>("/api/ops/overview"),
+    apiFetchWithFallback<PickupVerifyResponse>(
+      "/api/pickup/verify",
+      () => demoApi.verifyPickup(payload),
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }
+    ),
+  getOpsOverview: () =>
+    apiFetchWithFallback<OpsOverviewResponse>(
+      "/api/ops/overview",
+      () => demoApi.getOpsOverview()
+    ),
   advanceBatchStatus: (batchId: number, status: BatchStatus) =>
-    apiFetch<BatchSummary>(`/api/ops/batches/${batchId}/status`, {
-      method: "POST",
-      body: JSON.stringify({ status }),
-    }),
+    apiFetchWithFallback<BatchSummary>(
+      `/api/ops/batches/${batchId}/status`,
+      () => demoApi.advanceBatchStatus(batchId, status),
+      {
+        method: "POST",
+        body: JSON.stringify({ status }),
+      }
+    ),
 };

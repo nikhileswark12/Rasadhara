@@ -1,18 +1,26 @@
 import { useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import { getWebSocketUrl, subscribeDemoMode } from "../api/client";
 
 export function useBatchWebSocket(batchId: number | null) {
   const queryClient = useQueryClient();
   const [lastEventMessage, setLastEventMessage] = useState<string | null>(null);
   const [connected, setConnected] = useState(false);
+  const [demoVersion, setDemoVersion] = useState(0);
+
+  useEffect(() => {
+    return subscribeDemoMode(() => setDemoVersion((v) => v + 1));
+  }, []);
 
   useEffect(() => {
     if (!batchId) return;
-    const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-    const wsUrl = `${protocol}//${window.location.host}/ws/batches/${batchId}`;
-    let ws: WebSocket | null = null;
-    let closedByUser = false;
+    const wsUrl = getWebSocketUrl(batchId);
+    if (!wsUrl) {
+      setConnected(false);
+      return;
+    }
 
+    let ws: WebSocket | null = null;
     try {
       ws = new WebSocket(wsUrl);
       ws.onopen = () => setConnected(true);
@@ -37,11 +45,9 @@ export function useBatchWebSocket(batchId: number | null) {
     }
 
     return () => {
-      closedByUser = true;
-      if (ws && !closedByUser) ws.close();
       ws?.close();
     };
-  }, [batchId, queryClient]);
+  }, [batchId, queryClient, demoVersion]);
 
   return { connected, lastEventMessage };
 }

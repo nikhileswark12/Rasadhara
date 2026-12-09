@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect, useState } from "react";
 import { NavLink, useLocation, useNavigate } from "react-router-dom";
 import {
   BarChart3,
@@ -9,6 +9,7 @@ import {
   Sparkles,
   Store,
 } from "lucide-react";
+import { isDemoModeActive, subscribeDemoMode } from "../api/client";
 import type { CampusPod } from "../api/types";
 
 interface TopShellProps {
@@ -27,6 +28,12 @@ export const TopShell: React.FC<TopShellProps> = ({
   const location = useLocation();
   const navigate = useNavigate();
   const isOpsMode = location.pathname.startsWith("/ops");
+  const [demoActive, setDemoActive] = useState<boolean>(() => isDemoModeActive());
+
+  useEffect(() => {
+    setDemoActive(isDemoModeActive());
+    return subscribeDemoMode(setDemoActive);
+  }, []);
 
   const studentNav = [
     { to: "/", label: "City-Runs", icon: Clock },
@@ -64,6 +71,14 @@ export const TopShell: React.FC<TopShellProps> = ({
                 <span className="hidden rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-[#1BA672] sm:inline-block">
                   Food for Thought 2.0
                 </span>
+                {demoActive && (
+                  <span
+                    title="Running interactive in-browser Parul University demo state (configure VITE_API_URL to connect a live FastAPI server)"
+                    className="rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-bold text-amber-800"
+                  >
+                    Demo Mode
+                  </span>
+                )}
               </div>
               <p className="text-[11px] font-medium italic text-slate-500">
                 &ldquo;har boond me ek kahani&rdquo; • Parul University Pilot (Limda, Waghodia)
