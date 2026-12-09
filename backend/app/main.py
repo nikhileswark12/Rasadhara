@@ -1,0 +1,54 @@
+from contextlib import asynccontextmanager
+from typing import Dict
+
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+
+from app.core.config import get_settings
+from app.core.database import AsyncSessionLocal
+from app.modules.ai_coordinator.router import router as ai_router
+from app.modules.batch_engine.router import router as batch_router
+from app.modules.ops.router import router as ops_router
+from app.modules.pickup.router import router as pickup_router
+from app.modules.pod_cart.router import router as pod_cart_router
+from app.seed import seed_database
+
+settings = get_settings()
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    async with AsyncSessionLocal() as session:
+        try:
+            await seed_database(session)
+        except Exception:
+            # Allow app import/tests when migrations haven't run yet
+            await session.rollback()
+    yield
+
+
+app = FastAPI(
+    title="Rasadhara × Swiggy API",
+    description="Campus food demand-aggregation and scheduled fulfilment prototype for Swiggy Food for Thought 2.0",
+    version="1.0.0",
+    lifespan=lifespan,
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.cors_origin_list,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+app.include_router(batch_router)
+app.include_router(pod_cart_router)
+app.include_router(pickup_router)
+app.include_router(ai_router)
+app.include_router(ops_router)
+
+
+@app.get("/health")
+async def health_check() -> Dict[str, str]:
+    return {"status": "ok", "service": "rasadhara", "tagline": "har boond me ek kahani"}
