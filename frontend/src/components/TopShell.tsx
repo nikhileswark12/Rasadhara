@@ -7,7 +7,6 @@ import {
   QrCode,
   ShoppingBag,
   Sparkles,
-  Store,
 } from "lucide-react";
 import { isDemoModeActive, subscribeDemoMode } from "../api/client";
 import type { CampusPod } from "../api/types";
@@ -56,8 +55,8 @@ export const TopShell: React.FC<TopShellProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-3 py-3">
           {/* Brand Logo */}
           <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#FC8019] text-white shadow-sm">
-              <Store className="h-5 w-5" />
+            <div className="flex items-center justify-center rounded-xl border border-gray-100 bg-white p-1 shadow-sm">
+              <img src="/logo.png" alt="Rasadhara" className="h-9 w-9 object-contain" />
             </div>
             <div>
               <div className="flex items-center gap-2">
