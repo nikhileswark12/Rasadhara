@@ -21,6 +21,7 @@ const queryClient = new QueryClient({
 const AppShell: React.FC = () => {
   const [selectedPodCode, setSelectedPodCode] = useState("TAGORE_SHASTRI");
   const [activeBatchId, setActiveBatchId] = useState<number | null>(1);
+  const [studentRewardsEnabled, setStudentRewardsEnabled] = useState(true);
 
   const { data: pods = [] } = useQuery({
     queryKey: ["pods"],
@@ -72,6 +73,8 @@ const AppShell: React.FC = () => {
                 selectedPodCode={selectedPodCode}
                 activeBatchId={activeBatchId}
                 onSelectBatch={setActiveBatchId}
+                studentRewardsEnabled={studentRewardsEnabled}
+                onToggleStudentRewards={setStudentRewardsEnabled}
               />
             }
           />

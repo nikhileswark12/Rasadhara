@@ -23,6 +23,7 @@ import {
 } from "lucide-react";
 import { api } from "../../api/client";
 import type { BatchStatus, PickupVerifyResponse } from "../../api/types";
+import { ThermalCrateMap } from "../../components/ThermalCrateMap";
 
 export const OpsDashboardScreen: React.FC = () => {
   const queryClient = useQueryClient();
@@ -358,6 +359,16 @@ export const OpsDashboardScreen: React.FC = () => {
           )}
         </div>
       </div>
+
+      {/* Visual Dual-Compartment Thermal Crate Map (Ops Dispatch View) */}
+      <ThermalCrateMap
+        mode="ops"
+        tokens={overview?.pickup_tokens ?? []}
+        onSelectToken={(tok) => {
+          setTokenInput(tok.token_code);
+          setPinInput(tok.handover_pin);
+        }}
+      />
 
       {/* Live Batch Dispatch Table */}
       <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">

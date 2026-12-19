@@ -3,12 +3,14 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
   ArrowRight,
+  Award,
   CheckCircle2,
   Clock,
   IndianRupee,
   Merge,
   Send,
   ShieldAlert,
+  Sparkles,
   Users,
   XCircle,
 } from "lucide-react";
@@ -21,12 +23,16 @@ interface PodCartScreenProps {
   selectedPodCode: string;
   activeBatchId: number | null;
   onSelectBatch: (batchId: number) => void;
+  studentRewardsEnabled: boolean;
+  onToggleStudentRewards: (enabled: boolean) => void;
 }
 
 export const PodCartScreen: React.FC<PodCartScreenProps> = ({
   selectedPodCode,
   activeBatchId,
   onSelectBatch,
+  studentRewardsEnabled,
+  onToggleStudentRewards,
 }) => {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -80,6 +86,11 @@ export const PodCartScreen: React.FC<PodCartScreenProps> = ({
 
   const batch = detail?.batch;
   const orders = detail?.orders ?? [];
+  const primaryOrderId = orders[0]?.id ?? null;
+  const activePooledFee = batch?.pooled_fee_inr ?? 20;
+  const effectiveMyFee = studentRewardsEnabled ? 0 : activePooledFee;
+  const effectiveMySavings = (batch?.solo_fee_inr ?? 85) - effectiveMyFee;
+  const monthlyCampusSavings = 1220 + (studentRewardsEnabled ? activePooledFee : 0);
   const underFillBatch =
     batches.find((b) => b.current_orders < b.min_orders && b.status === "OPEN") ||
     allBatches.find((b) => b.current_orders < b.min_orders && b.status === "OPEN") ||
@@ -139,18 +150,101 @@ export const PodCartScreen: React.FC<PodCartScreenProps> = ({
                 {/* Solo vs Pooled Savings Badge */}
                 <div className="rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-right">
                   <div className="text-[11px] font-bold uppercase text-[#1BA672]">
-                    Solo vs. Pooled Delivery Savings
+                    Solo vs. Your Delivery Fee
                   </div>
                   <div className="mt-0.5 flex items-baseline justify-end gap-2">
-                    <span className="text-sm font-bold text-slate-400 line-through">
+                    <span className="tabular-nums text-sm font-bold text-slate-400 line-through">
                       ₹{batch.solo_fee_inr}
                     </span>
-                    <span className="tabular-nums text-2xl font-extrabold text-[#1BA672]">
-                      ₹{batch.pooled_fee_inr}
-                    </span>
+                    {studentRewardsEnabled ? (
+                      <>
+                        <span className="tabular-nums text-sm font-bold text-slate-400 line-through">
+                          ₹{batch.pooled_fee_inr}
+                        </span>
+                        <span className="rounded-md bg-[#1BA672] px-2 py-0.5 tabular-nums text-sm font-extrabold text-white">
+                          ₹0 FREE
+                        </span>
+                      </>
+                    ) : (
+                      <span className="tabular-nums text-2xl font-extrabold text-[#1BA672]">
+                        ₹{batch.pooled_fee_inr}
+                      </span>
+                    )}
                   </div>
-                  <div className="text-[11px] font-extrabold text-[#1BA672]">
-                    Save ₹{batch.savings_vs_solo_inr} / student
+                  <div className="tabular-nums text-[11px] font-extrabold text-[#1BA672]">
+                    Save ₹{effectiveMySavings} on your order
+                  </div>
+                </div>
+              </div>
+
+              {/* Swiggy Student Rewards Interactive Switch Card */}
+              <div className="mt-5 rounded-2xl border border-[#FC8019]/30 bg-gradient-to-r from-[#FFF3E8] via-white to-emerald-50/70 p-4 shadow-sm">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-start gap-3">
+                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#FC8019] text-white shadow-sm">
+                      <Award className="h-5 w-5" />
+                    </div>
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-sm font-extrabold text-[#282C3F]">
+                          Swiggy Student Rewards
+                        </span>
+                        <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[10px] font-extrabold text-[#1BA672]">
+                          Parul University Verified Student
+                        </span>
+                      </div>
+                      <p className="mt-0.5 text-xs font-medium text-slate-600">
+                        {studentRewardsEnabled ? (
+                          <>
+                            Your pooled fee{" "}
+                            <span className="tabular-nums font-bold text-slate-400 line-through">
+                              ₹{batch.pooled_fee_inr}
+                            </span>{" "}
+                            is waived to{" "}
+                            <span className="rounded bg-[#1BA672] px-1.5 py-0.5 tabular-nums text-[11px] font-extrabold text-white">
+                              ₹0 FREE
+                            </span>{" "}
+                            for {orders[0]?.student_name ?? "your order"}.
+                          </>
+                        ) : (
+                          <>
+                            Toggle ON to waive your{" "}
+                            <span className="tabular-nums font-bold text-[#282C3F]">
+                              ₹{batch.pooled_fee_inr}
+                            </span>{" "}
+                            pooled fee to ₹0 on verified campus runs.
+                          </>
+                        )}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-3">
+                    <div className="rounded-xl border border-emerald-200 bg-white px-3 py-1.5 text-right">
+                      <div className="flex items-center justify-end gap-1 text-[10px] font-bold uppercase text-[#1BA672]">
+                        <Sparkles className="h-3 w-3" /> Monthly Campus Savings
+                      </div>
+                      <div className="tabular-nums text-xs font-extrabold text-[#282C3F]">
+                        ₹{monthlyCampusSavings.toLocaleString("en-IN")} saved this month
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={studentRewardsEnabled}
+                      aria-label="Toggle Swiggy Student Rewards"
+                      onClick={() => onToggleStudentRewards(!studentRewardsEnabled)}
+                      className={`relative inline-flex h-7 w-12 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors focus:outline-none focus:ring-2 focus:ring-[#FC8019]/50 ${
+                        studentRewardsEnabled ? "bg-[#1BA672]" : "bg-slate-300"
+                      }`}
+                    >
+                      <span
+                        className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${
+                          studentRewardsEnabled ? "translate-x-5" : "translate-x-0.5"
+                        }`}
+                      />
+                    </button>
                   </div>
                 </div>
               </div>
@@ -191,85 +285,112 @@ export const PodCartScreen: React.FC<PodCartScreenProps> = ({
 
               {/* Per-Student Itemized Breakdown */}
               <div className="mt-5 space-y-3">
-                {orders.map((order) => (
-                  <div
-                    key={order.id}
-                    className="rounded-xl border border-slate-200 p-4 transition hover:border-slate-300"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <div className="flex items-center gap-2">
-                          <span className="text-sm font-extrabold text-[#282C3F]">
-                            {order.student_name}
-                          </span>
-                          <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-bold text-slate-600">
-                            {order.bhawan_room}
-                          </span>
-                          {order.pickup_token && (
-                            <span className="rounded-md bg-[#FFF3E8] px-2 py-0.5 text-[11px] font-extrabold text-[#FC8019]">
-                              {order.pickup_token.token_code}
+                {orders.map((order) => {
+                  const isMyOrder = order.id === primaryOrderId;
+                  const appliedFee =
+                    isMyOrder && studentRewardsEnabled ? 0 : order.delivery_share_inr;
+                  const appliedTotal = order.food_subtotal_inr + appliedFee;
+                  return (
+                    <div
+                      key={order.id}
+                      className={`rounded-xl border p-4 transition hover:border-slate-300 ${
+                        isMyOrder && studentRewardsEnabled
+                          ? "border-[#1BA672]/40 bg-emerald-50/20"
+                          : "border-slate-200"
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-sm font-extrabold text-[#282C3F]">
+                              {order.student_name}
                             </span>
-                          )}
-                        </div>
-                        <div className="mt-1.5 space-y-1">
-                          {order.items.map((it) => (
-                            <div key={it.id} className="flex items-center gap-2 text-xs text-slate-600">
-                              <DietaryMark tag={it.dietary_tag} showLabel={false} />
-                              <span className="font-semibold text-[#282C3F]">
-                                {it.quantity}× {it.item_name}
+                            {isMyOrder && (
+                              <span className="rounded-md bg-[#282C3F] px-2 py-0.5 text-[10px] font-extrabold text-white">
+                                You
                               </span>
-                              <span className="tabular-nums text-slate-500">₹{it.unit_price_inr}</span>
-                            </div>
-                          ))}
+                            )}
+                            <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-bold text-slate-600">
+                              {order.bhawan_room}
+                            </span>
+                            {order.pickup_token && (
+                              <span className="rounded-md bg-[#FFF3E8] px-2 py-0.5 text-[11px] font-extrabold text-[#FC8019]">
+                                {order.pickup_token.token_code}
+                              </span>
+                            )}
+                          </div>
+                          <div className="mt-1.5 space-y-1">
+                            {order.items.map((it) => (
+                              <div key={it.id} className="flex items-center gap-2 text-xs text-slate-600">
+                                <DietaryMark tag={it.dietary_tag} showLabel={false} />
+                                <span className="font-semibold text-[#282C3F]">
+                                  {it.quantity}× {it.item_name}
+                                </span>
+                                <span className="tabular-nums text-slate-500">₹{it.unit_price_inr}</span>
+                              </div>
+                            ))}
+                          </div>
                         </div>
-                      </div>
 
-                      <div className="text-right">
-                        <div className="text-[11px] font-semibold text-slate-500">
-                          Food ₹{order.food_subtotal_inr} + Pool ₹{order.delivery_share_inr}
-                        </div>
-                        <div className="tabular-nums text-lg font-extrabold text-[#282C3F]">
-                          ₹{order.total_payable_inr}
-                        </div>
-                        <div className="mt-1.5 flex flex-wrap items-center justify-end gap-1.5">
-                          <span
-                            className={`rounded-full px-2.5 py-0.5 text-[10px] font-extrabold ${
-                              order.payment_status === "PAID"
-                                ? "bg-emerald-50 text-[#1BA672]"
-                                : order.payment_status === "UPI_SENT"
-                                  ? "bg-amber-50 text-amber-700"
-                                  : order.payment_status === "REFUNDED"
-                                    ? "bg-rose-50 text-rose-700"
-                                    : "bg-slate-100 text-slate-600"
-                            }`}
-                          >
-                            {order.payment_status}
-                          </span>
-                          {order.payment_status === "PENDING" && (
-                            <button
-                              type="button"
-                              onClick={() => upiMutation.mutate(order.id)}
-                              disabled={upiMutation.isPending}
-                              className="inline-flex items-center gap-1 rounded-lg bg-[#FC8019] px-2.5 py-1 text-[11px] font-extrabold text-white hover:bg-[#E56D0A]"
+                        <div className="text-right">
+                          <div className="flex items-center justify-end gap-1.5 text-[11px] font-semibold text-slate-500">
+                            <span className="tabular-nums">Food ₹{order.food_subtotal_inr} +</span>
+                            {isMyOrder && studentRewardsEnabled ? (
+                              <>
+                                <span className="tabular-nums text-slate-400 line-through">
+                                  ₹{order.delivery_share_inr}
+                                </span>
+                                <span className="rounded bg-[#1BA672] px-1.5 py-0.5 tabular-nums text-[10px] font-extrabold text-white">
+                                  ₹0 FREE
+                                </span>
+                              </>
+                            ) : (
+                              <span className="tabular-nums">Pool ₹{order.delivery_share_inr}</span>
+                            )}
+                          </div>
+                          <div className="tabular-nums text-lg font-extrabold text-[#282C3F]">
+                            ₹{appliedTotal}
+                          </div>
+                          <div className="mt-1.5 flex flex-wrap items-center justify-end gap-1.5">
+                            <span
+                              className={`rounded-full px-2.5 py-0.5 text-[10px] font-extrabold ${
+                                order.payment_status === "PAID"
+                                  ? "bg-emerald-50 text-[#1BA672]"
+                                  : order.payment_status === "UPI_SENT"
+                                    ? "bg-amber-50 text-amber-700"
+                                    : order.payment_status === "REFUNDED"
+                                      ? "bg-rose-50 text-rose-700"
+                                      : "bg-slate-100 text-slate-600"
+                              }`}
                             >
-                              <Send className="h-3 w-3" /> Send Simulated UPI Split
-                            </button>
-                          )}
-                          {order.payment_status !== "PAID" && order.payment_status !== "REFUNDED" && (
-                            <button
-                              type="button"
-                              onClick={() => markPaidMutation.mutate(order.id)}
-                              disabled={markPaidMutation.isPending}
-                              className="inline-flex items-center gap-1 rounded-lg bg-[#1BA672] px-2.5 py-1 text-[11px] font-extrabold text-white hover:opacity-90"
-                            >
-                              <CheckCircle2 className="h-3 w-3" /> Mark Paid
-                            </button>
-                          )}
+                              {order.payment_status}
+                            </span>
+                            {order.payment_status === "PENDING" && (
+                              <button
+                                type="button"
+                                onClick={() => upiMutation.mutate(order.id)}
+                                disabled={upiMutation.isPending}
+                                className="inline-flex items-center gap-1 rounded-lg bg-[#FC8019] px-2.5 py-1 text-[11px] font-extrabold text-white hover:bg-[#E56D0A]"
+                              >
+                                <Send className="h-3 w-3" /> Send Simulated UPI Split
+                              </button>
+                            )}
+                            {order.payment_status !== "PAID" && order.payment_status !== "REFUNDED" && (
+                              <button
+                                type="button"
+                                onClick={() => markPaidMutation.mutate(order.id)}
+                                disabled={markPaidMutation.isPending}
+                                className="inline-flex items-center gap-1 rounded-lg bg-[#1BA672] px-2.5 py-1 text-[11px] font-extrabold text-white hover:opacity-90"
+                              >
+                                <CheckCircle2 className="h-3 w-3" /> Mark Paid
+                              </button>
+                            )}
+                          </div>
                         </div>
                       </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           </div>
@@ -378,13 +499,26 @@ export const PodCartScreen: React.FC<PodCartScreenProps> = ({
                   </span>
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-slate-500">Pool Delivery Fee</span>
-                  <span className="font-extrabold text-[#282C3F]">₹{batch.pooled_fee_inr} / order</span>
+                  <span className="text-slate-500">Your Delivery Share</span>
+                  <span className="tabular-nums font-extrabold text-[#1BA672]">
+                    {studentRewardsEnabled ? (
+                      <>
+                        <span className="mr-1.5 text-slate-400 line-through">
+                          ₹{batch.pooled_fee_inr}
+                        </span>
+                        ₹0 FREE
+                      </>
+                    ) : (
+                      `₹${batch.pooled_fee_inr} / order`
+                    )}
+                  </span>
                 </div>
                 <div className="flex justify-between border-t border-slate-100 pt-2">
                   <span className="text-slate-500">Total Batch Savings</span>
-                  <span className="font-extrabold text-[#FC8019]">
-                    ₹{batch.current_orders * batch.savings_vs_solo_inr}
+                  <span className="tabular-nums font-extrabold text-[#FC8019]">
+                    ₹
+                    {batch.current_orders * batch.savings_vs_solo_inr +
+                      (studentRewardsEnabled ? batch.pooled_fee_inr : 0)}
                   </span>
                 </div>
               </div>

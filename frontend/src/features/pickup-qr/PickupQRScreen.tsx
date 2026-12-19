@@ -10,6 +10,11 @@ import {
   Truck,
 } from "lucide-react";
 import { api } from "../../api/client";
+import {
+  formatMatchedCrateLabel,
+  resolveCrateFromItems,
+  ThermalCrateMap,
+} from "../../components/ThermalCrateMap";
 import { useBatchWebSocket } from "../../hooks/useBatchWebSocket";
 
 interface PickupQRScreenProps {
@@ -26,6 +31,12 @@ export const PickupQRScreen: React.FC<PickupQRScreenProps> = ({ activeBatchId })
     refetchInterval: 6000,
   });
 
+  const { data: batchDetail } = useQuery({
+    queryKey: ["batch-detail", batchId],
+    queryFn: () => api.getBatchDetail(batchId),
+    refetchInterval: 6000,
+  });
+
   const [selectedTokenCode, setSelectedTokenCode] = useState<string>("#PU-TAG-08");
 
   useEffect(() => {
@@ -39,6 +50,12 @@ export const PickupQRScreen: React.FC<PickupQRScreenProps> = ({ activeBatchId })
 
   const activeToken =
     data?.tokens.find((t) => t.token_code === selectedTokenCode) || data?.tokens[0] || null;
+
+  const activeOrderItems = batchDetail?.orders.find(
+    (o) => o.id === activeToken?.pod_order_id
+  )?.items;
+  const resolvedCrate = resolveCrateFromItems(activeOrderItems, activeToken?.crate_label);
+  const matchedCrateLabel = formatMatchedCrateLabel(resolvedCrate);
 
   if (isLoading || !data) {
     return <div className="h-72 animate-pulse rounded-2xl bg-white p-6" />;
@@ -183,10 +200,10 @@ export const PickupQRScreen: React.FC<PickupQRScreenProps> = ({ activeBatchId })
                 <div className="rounded-xl bg-emerald-50 p-3">
                   <div className="flex items-center gap-1 text-[11px] font-bold text-[#1BA672]">
                     <ShieldCheck className="h-3.5 w-3.5" />
-                    Thermal Crate
+                    Matched Crate
                   </div>
                   <div className="mt-1 text-xs font-extrabold text-[#282C3F]">
-                    {activeToken.crate_label}
+                    {matchedCrateLabel}
                   </div>
                 </div>
               </div>
@@ -200,6 +217,15 @@ export const PickupQRScreen: React.FC<PickupQRScreenProps> = ({ activeBatchId })
           )}
         </div>
       </div>
+
+      {/* Visual Dual-Compartment Thermal Crate Map (Student View) */}
+      <ThermalCrateMap
+        mode="student"
+        tokens={data.tokens}
+        activeToken={activeToken}
+        activeOrderItems={activeOrderItems}
+        onSelectToken={(tok) => setSelectedTokenCode(tok.token_code)}
+      />
     </div>
   );
 };
