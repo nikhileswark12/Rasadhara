@@ -9,8 +9,102 @@
     color: #282c3f;
     font-variant-numeric: tabular-nums;
   }
+
+  html.dark body {
+    background-color: #0f1117;
+    color: #f3f4f6;
+  }
 }
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+/* Freeze element CSS transitions during snapshot capture to prevent post-wipe colour snap */
+html.theme-transitioning *,
+html.theme-transitioning *::before,
+html.theme-transitioning *::after {
+  transition: none !important;
+}
+
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+::view-transition-old(root) {
+  z-index: 1;
+}
+
+::view-transition-new(root) {
+  z-index: 2;
+}
+
+::view-transition-group(flavour-wave) {
+  z-index: 9999;
+  pointer-events: none;
+  animation: none;
+}
+
+::view-transition-old(flavour-wave) {
+  display: none;
+}
+
+::view-transition-new(flavour-wave) {
+  animation: none;
+}
+
+@keyframes flavour-sweep-to-dark {
+  0% {
+    transform: translateX(62vw);
+    opacity: 0;
+    visibility: visible;
+  }
+  12% {
+    transform: translateX(48vw);
+    opacity: 1;
+    visibility: visible;
+  }
+  85% {
+    transform: translateX(-44vw);
+    opacity: 1;
+    visibility: visible;
+  }
+  100% {
+    transform: translateX(-64vw);
+    opacity: 0;
+    visibility: hidden;
+  }
+}
+
+@keyframes flavour-sweep-to-light {
+  0% {
+    transform: translateX(-62vw);
+    opacity: 0;
+    visibility: visible;
+  }
+  12% {
+    transform: translateX(-48vw);
+    opacity: 1;
+    visibility: visible;
+  }
+  85% {
+    transform: translateX(44vw);
+    opacity: 1;
+    visibility: visible;
+  }
+  100% {
+    transform: translateX(64vw);
+    opacity: 0;
+    visibility: hidden;
+  }
+}
+
+.flavour-wave-to-dark {
+  animation: flavour-sweep-to-dark 1150ms cubic-bezier(0.37, 0, 0.2, 1) forwards;
+}
+
+.flavour-wave-to-light {
+  animation: flavour-sweep-to-light 1150ms cubic-bezier(0.37, 0, 0.2, 1) forwards;
 }

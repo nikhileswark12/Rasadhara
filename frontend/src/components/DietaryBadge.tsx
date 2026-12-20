@@ -17,11 +17,16 @@ export const DietaryMark: React.FC<DietaryMarkProps> = ({ tag, showLabel = true 
   };
 
   const pillColors: Record<DietaryTag, string> = {
-    PURE_VEG: "bg-emerald-50 text-[#1BA672] border-emerald-200",
-    JAIN: "bg-emerald-50 text-emerald-700 border-emerald-200",
-    NON_VEG: "bg-amber-50 text-amber-900 border-amber-200",
-    HALAL: "bg-orange-50 text-orange-800 border-orange-200",
-    NORTH_EAST: "bg-indigo-50 text-indigo-800 border-indigo-200",
+    PURE_VEG:
+      "bg-emerald-50 text-[#1BA672] border-emerald-200 dark:bg-[#1BA672]/15 dark:text-[#22C58B] dark:border-[#1BA672]/30",
+    JAIN:
+      "bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-[#1BA672]/15 dark:text-[#22C58B] dark:border-[#1BA672]/30",
+    NON_VEG:
+      "bg-amber-50 text-amber-900 border-amber-200 dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-500/30",
+    HALAL:
+      "bg-orange-50 text-orange-800 border-orange-200 dark:bg-[#FC8019]/15 dark:text-[#FC8019] dark:border-[#FC8019]/30",
+    NORTH_EAST:
+      "bg-indigo-50 text-indigo-800 border-indigo-200 dark:bg-indigo-500/15 dark:text-indigo-300 dark:border-indigo-500/30",
   };
 
   return (

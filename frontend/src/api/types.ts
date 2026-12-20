@@ -13,6 +13,10 @@ export type BatchStatus =
 
 export type PaymentStatus = "PENDING" | "UPI_SENT" | "PAID" | "REFUNDED";
 
+export type CrateType = "PURE_VEG_JAIN" | "NON_VEG_HALAL";
+
+export type PickupStatus = "LOADED" | "COLLECTED";
+
 export interface MCPTraceEntry {
   layer: "SWIGGY_MCP" | "RASADHARA_ENGINE";
   provider: string;
@@ -52,6 +56,9 @@ export interface PickupToken {
   qr_hash: string;
   handover_pin: string;
   crate_label: string;
+  crate_type?: CrateType;
+  slot_number?: number;
+  status?: PickupStatus;
   collected_at?: string | null;
   student_name?: string | null;
   bhawan_room?: string | null;
@@ -64,6 +71,7 @@ export interface PodOrder {
   bhawan_room: string;
   food_subtotal_inr: number;
   delivery_share_inr: number;
+  student_rewards_applied?: boolean;
   total_payable_inr: number;
   solo_fee_inr: number;
   savings_inr: number;
@@ -99,6 +107,7 @@ export interface BatchSummary {
   next_tier_fee_inr: number;
   savings_vs_solo_inr: number;
   status: BatchStatus;
+  rider_stage?: number;
   merged_into_batch_id?: number | null;
   fallback_note?: string | null;
   mcp_cart_ref?: string | null;
@@ -232,4 +241,48 @@ export interface OpsOverviewResponse {
   batches: BatchSummary[];
   recent_audit_logs: AuditLog[];
   pickup_tokens: PickupToken[];
+}
+
+export interface LocalCartItem {
+  mcp_item_id: string;
+  item_name: string;
+  unit_price_inr: number;
+  dietary_tag: DietaryTag;
+  batch_id: number;
+  restaurant_id: string;
+  restaurant_name: string;
+  pooled_fee_inr: number;
+  solo_fee_inr: number;
+  quantity: number;
+}
+
+export interface RewardsToggleResponse {
+  order: PodOrder;
+  batch: BatchSummary;
+  orders: PodOrder[];
+}
+
+export interface CrateSlot {
+  slot_number: number;
+  status: "Loaded" | "Collected" | "Empty";
+  token_code?: string | null;
+  student_name?: string | null;
+  token?: PickupToken | null;
+}
+
+export interface CrateCompartment {
+  crate_type: CrateType;
+  label: string;
+  capacity: number;
+  filled: number;
+  collected: number;
+  temp_c: number;
+  slots: CrateSlot[];
+}
+
+export interface BatchCratesResponse {
+  batch_id: number;
+  crate_a: CrateCompartment;
+  crate_b: CrateCompartment;
+  tokens: PickupToken[];
 }

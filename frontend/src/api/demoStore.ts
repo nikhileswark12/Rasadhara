@@ -3,10 +3,14 @@ import type {
   AIDiscoverFilters,
   AIDiscoverResponse,
   AuditLog,
+  BatchCratesResponse,
   BatchDetail,
   BatchStatus,
   BatchSummary,
   CampusPod,
+  CrateCompartment,
+  CrateSlot,
+  CrateType,
   DietaryTag,
   MCPTraceEntry,
   OpsOverviewResponse,
@@ -16,6 +20,7 @@ import type {
   PodOrder,
   RestaurantMenuItem,
   RestaurantMenuResponse,
+  RewardsToggleResponse,
 } from "./types";
 
 interface DemoRestaurant {
@@ -288,10 +293,15 @@ function futureIso(mins: number): string {
   return new Date(Date.now() + mins * 60_000).toISOString();
 }
 
+function crateTypeForTag(tag: DietaryTag): CrateType {
+  if (tag === "PURE_VEG" || tag === "JAIN") return "PURE_VEG_JAIN";
+  return "NON_VEG_HALAL";
+}
+
 function crateForTag(tag: DietaryTag): string {
   if (tag === "PURE_VEG" || tag === "JAIN") return "Crate A • Pure Veg & Jain Segregated";
   if (tag === "HALAL") return "Crate B • Non-Veg (Halal) Segregated";
-  if (tag === "NORTH_EAST") return "Crate C • North-East Thermal Insulated";
+  if (tag === "NORTH_EAST") return "Crate B • Non-Veg & North-East Segregated";
   return "Crate B • Non-Veg Segregated";
 }
 
@@ -332,6 +342,7 @@ function makeInitialState() {
       next_tier_fee_inr: 15,
       savings_vs_solo_inr: 85 - pooled,
       status,
+      rider_stage: status === "DISPATCHED" ? 2 : 0,
       merged_into_batch_id: null,
       fallback_note: null,
       mcp_cart_ref: `SWG-MCP-${pod.code.slice(0, 3)}-${rest.restaurant_id.slice(-2)}`,
@@ -352,6 +363,26 @@ function makeInitialState() {
   const orders: PodOrder[] = [];
   let nextOrderId = 1;
   let nextTokenId = 1;
+  const usedSlots = new Map<string, Set<number>>();
+
+  const allocSlot = (batchId: number, ctype: CrateType, preferred?: number): number => {
+    const key = `${batchId}:${ctype}`;
+    if (!usedSlots.has(key)) {
+      usedSlots.set(
+        key,
+        new Set(batchId === 1 && ctype === "NON_VEG_HALAL" ? [4] : [])
+      );
+    }
+    const taken = usedSlots.get(key)!;
+    if (preferred !== undefined) {
+      taken.add(preferred);
+      return preferred;
+    }
+    let s = 1;
+    while (taken.has(s)) s++;
+    taken.add(s);
+    return s;
+  };
 
   const pushOrder = (
     batchId: number,
@@ -365,6 +396,8 @@ function makeInitialState() {
     const batch = batches.find((b) => b.id === batchId)!;
     const oid = nextOrderId++;
     const tid = nextTokenId++;
+    const ctype = crateTypeForTag(item.dietary_tag);
+    const slotNum = allocSlot(batchId, ctype, tokenCode === "#PU-TAG-08" ? 4 : undefined);
     const token: PickupToken = {
       id: tid,
       batch_id: batchId,
@@ -373,6 +406,9 @@ function makeInitialState() {
       qr_hash: `demo-qr-${batchId}-${tid}-${tokenCode.replace("#", "")}`,
       handover_pin: pin,
       crate_label: crateForTag(item.dietary_tag),
+      crate_type: ctype,
+      slot_number: slotNum,
+      status: "LOADED",
       collected_at: null,
       student_name: studentName,
       bhawan_room: room,
@@ -384,6 +420,7 @@ function makeInitialState() {
       bhawan_room: room,
       food_subtotal_inr: item.unit_price_inr,
       delivery_share_inr: batch.pooled_fee_inr,
+      student_rewards_applied: false,
       total_payable_inr: item.unit_price_inr + batch.pooled_fee_inr,
       solo_fee_inr: 85,
       savings_inr: 85 - batch.pooled_fee_inr,
@@ -484,14 +521,15 @@ function makeInitialState() {
   };
 }
 
-const state = makeInitialState();
+let state = makeInitialState();
 
 function recomputeOrderShares(batch: BatchSummary) {
   for (const order of state.orders) {
     if (order.batch_id === batch.id) {
-      order.delivery_share_inr = batch.pooled_fee_inr;
-      order.total_payable_inr = order.food_subtotal_inr + batch.pooled_fee_inr;
-      order.savings_inr = Math.max(0, batch.solo_fee_inr - batch.pooled_fee_inr);
+      const fee = order.student_rewards_applied ? 0 : batch.pooled_fee_inr;
+      order.delivery_share_inr = fee;
+      order.total_payable_inr = order.food_subtotal_inr + fee;
+      order.savings_inr = Math.max(0, batch.solo_fee_inr - fee);
     }
   }
 }
@@ -592,6 +630,15 @@ export const demoApi = {
     const pin = String(1000 + ((oid * 7919) % 9000));
     const subtotal = menuItem.unit_price_inr * (reqItem.quantity || 1);
 
+    const ctype = crateTypeForTag(menuItem.dietary_tag);
+    const takenSlots = new Set(
+      state.orders
+        .filter((o) => o.batch_id === batch.id && o.pickup_token?.crate_type === ctype)
+        .map((o) => o.pickup_token?.slot_number || 0)
+    );
+    let nextSlot = 1;
+    while (takenSlots.has(nextSlot)) nextSlot++;
+
     const token: PickupToken = {
       id: tid,
       batch_id: batch.id,
@@ -600,6 +647,9 @@ export const demoApi = {
       qr_hash: `demo-qr-${batch.id}-${oid}`,
       handover_pin: pin,
       crate_label: crateForTag(menuItem.dietary_tag),
+      crate_type: ctype,
+      slot_number: nextSlot,
+      status: "LOADED",
       collected_at: null,
       student_name: payload.student_name,
       bhawan_room: payload.bhawan_room,
@@ -612,6 +662,7 @@ export const demoApi = {
       bhawan_room: payload.bhawan_room,
       food_subtotal_inr: subtotal,
       delivery_share_inr: batch.pooled_fee_inr,
+      student_rewards_applied: false,
       total_payable_inr: subtotal + batch.pooled_fee_inr,
       solo_fee_inr: batch.solo_fee_inr,
       savings_inr: batch.solo_fee_inr - batch.pooled_fee_inr,
@@ -924,7 +975,7 @@ export const demoApi = {
       .map((o) => o.pickup_token)
       .filter((t): t is PickupToken => Boolean(t));
 
-    const stageIdx =
+    const statusStage =
       batch.status === "LOCKED" || batch.status === "PREPARING"
         ? 1
         : batch.status === "DISPATCHED"
@@ -932,6 +983,7 @@ export const demoApi = {
           : batch.status === "AT_POD" || batch.status === "COMPLETED"
             ? 3
             : 0;
+    const stageIdx = Math.max(batch.rider_stage ?? 0, statusStage);
 
     return {
       batch: { ...batch },
@@ -1015,9 +1067,10 @@ export const demoApi = {
       };
     }
 
-    const already = Boolean(tok.collected_at);
+    const already = Boolean(tok.collected_at) || tok.status === "COLLECTED";
     if (!already) {
       tok.collected_at = nowIso();
+      tok.status = "COLLECTED";
       addAudit(
         tok.batch_id,
         "RASADHARA_ENGINE",
@@ -1072,6 +1125,10 @@ export const demoApi = {
     if (!batch) throw new Error(`Batch ${batchId} not found`);
     const prev = batch.status;
     batch.status = status;
+    if (status === "OPEN" || status === "EXTENDED" || status === "LOCKED") batch.rider_stage = 0;
+    else if (status === "PREPARING") batch.rider_stage = 1;
+    else if (status === "DISPATCHED") batch.rider_stage = 2;
+    else if (status === "AT_POD" || status === "COMPLETED") batch.rider_stage = 3;
     batch.updated_at = nowIso();
     addAudit(
       batch.id,
@@ -1081,5 +1138,147 @@ export const demoApi = {
       { previous_status: prev, new_status: status }
     );
     return { ...batch };
+  },
+
+  demoAdvanceRider: (batchId: number): BatchSummary => {
+    const batch = state.batches.find((b) => b.id === batchId);
+    if (!batch) throw new Error(`Batch ${batchId} not found`);
+    const prevStage = batch.rider_stage ?? 0;
+    const nextStage = Math.min(3, prevStage + 1);
+    batch.rider_stage = nextStage;
+    const stageStatusMap: Record<number, BatchStatus> = {
+      0: "LOCKED",
+      1: "PREPARING",
+      2: "DISPATCHED",
+      3: "AT_POD",
+    };
+    batch.status = stageStatusMap[nextStage];
+    batch.updated_at = nowIso();
+    addAudit(
+      batch.id,
+      "RASADHARA_ENGINE",
+      "rasadhara.demo_advance_rider",
+      `Corridor shuttle advanced for Batch #${batch.id}: stage ${prevStage} → ${nextStage}.`,
+      { previous_stage: prevStage, rider_stage: nextStage, status: batch.status }
+    );
+    return { ...batch };
+  },
+
+  toggleOrderRewards: (orderId: number, applied: boolean): RewardsToggleResponse => {
+    const order = state.orders.find((o) => o.id === orderId);
+    if (!order) throw new Error(`Order ${orderId} not found`);
+    const batch = state.batches.find((b) => b.id === order.batch_id)!;
+    order.student_rewards_applied = applied;
+    order.delivery_share_inr = applied ? 0 : batch.pooled_fee_inr;
+    order.total_payable_inr = order.food_subtotal_inr + order.delivery_share_inr;
+    order.savings_inr = Math.max(0, batch.solo_fee_inr - order.delivery_share_inr);
+    addAudit(
+      batch.id,
+      "RASADHARA_ENGINE",
+      "rasadhara.student_rewards_toggled",
+      `Swiggy Student Rewards ${applied ? "applied (₹0 delivery fee)" : `removed (₹${batch.pooled_fee_inr})`} for ${order.student_name}.`,
+      { order_id: order.id, student_rewards_applied: applied }
+    );
+    const batchOrders = state.orders.filter((o) => o.batch_id === batch.id).map((o) => ({ ...o }));
+    return {
+      order: { ...order },
+      batch: { ...batch },
+      orders: batchOrders,
+    };
+  },
+
+  getBatchCrates: (batchId: number): BatchCratesResponse => {
+    const tokens = state.orders
+      .filter((o) => o.batch_id === batchId)
+      .map((o) => o.pickup_token)
+      .filter((t): t is PickupToken => Boolean(t));
+
+    const buildCompartment = (
+      crateType: CrateType,
+      label: string,
+      baseCapacity: number,
+      tempC: number,
+      crateTokens: PickupToken[]
+    ): CrateCompartment => {
+      const maxSlot = crateTokens.reduce((acc, t) => Math.max(acc, t.slot_number || 0), 0);
+      const capacity = Math.max(baseCapacity, maxSlot, crateTokens.length);
+      const slots: CrateSlot[] = Array.from({ length: capacity }, (_, i) => ({
+        slot_number: i + 1,
+        status: "Empty",
+      }));
+      for (const tok of crateTokens) {
+        let idx = Math.max(0, Math.min(capacity - 1, (tok.slot_number || 1) - 1));
+        if (slots[idx].status !== "Empty") {
+          const free = slots.findIndex((s) => s.status === "Empty");
+          if (free >= 0) idx = free;
+        }
+        const collected = Boolean(tok.collected_at) || tok.status === "COLLECTED";
+        slots[idx] = {
+          slot_number: idx + 1,
+          status: collected ? "Collected" : "Loaded",
+          token_code: tok.token_code,
+          student_name: tok.student_name ?? null,
+          token: { ...tok },
+        };
+      }
+      return {
+        crate_type: crateType,
+        label,
+        capacity,
+        filled: slots.filter((s) => s.status !== "Empty").length,
+        collected: slots.filter((s) => s.status === "Collected").length,
+        temp_c: tempC,
+        slots,
+      };
+    };
+
+    const crateATokens = tokens.filter((t) => t.crate_type === "PURE_VEG_JAIN");
+    const crateBTokens = tokens.filter((t) => t.crate_type !== "PURE_VEG_JAIN");
+    return {
+      batch_id: batchId,
+      crate_a: buildCompartment("PURE_VEG_JAIN", "Crate A — Pure Veg & Jain Only", 14, 66, crateATokens),
+      crate_b: buildCompartment("NON_VEG_HALAL", "Crate B — Non-Veg & Halal Segregated", 10, 64, crateBTokens),
+      tokens: tokens.map((t) => ({ ...t })),
+    };
+  },
+
+  demoFillBatchTo20: (batchId: number): BatchSummary => {
+    const batch = state.batches.find((b) => b.id === batchId);
+    if (!batch) throw new Error(`Batch ${batchId} not found`);
+    if (batch.status !== "OPEN" && batch.status !== "EXTENDED") {
+      batch.status = "OPEN";
+    }
+    while (batch.current_orders < 20) {
+      demoApi.simulateNeighborOrder(batchId);
+    }
+    const updated = state.batches.find((b) => b.id === batchId)!;
+    return { ...updated };
+  },
+
+  demoTriggerUnderfill: (batchId: number): BatchSummary => {
+    const batch = state.batches.find((b) => b.id === batchId);
+    if (!batch) throw new Error(`Batch ${batchId} not found`);
+    batch.current_orders = 9;
+    batch.pooled_fee_inr = 20;
+    batch.savings_vs_solo_inr = batch.solo_fee_inr - 20;
+    batch.next_tier_orders = 20;
+    batch.status = "OPEN";
+    batch.rider_stage = 0;
+    batch.fallback_note = null;
+    batch.updated_at = nowIso();
+    recomputeOrderShares(batch);
+    addAudit(
+      batch.id,
+      "RASADHARA_ENGINE",
+      "rasadhara.demo_underfill_triggered",
+      `Demo trigger set Batch #${batch.id} to 9/12 min orders for fallback simulation.`,
+      { current_orders: 9, min_orders: batch.min_orders }
+    );
+    return { ...batch };
+  },
+
+  demoResetState: (): { reset: boolean } => {
+    state = makeInitialState();
+    return { reset: true };
   },
 };

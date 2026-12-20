@@ -11,9 +11,11 @@ from app.models.domain import (
     BatchStatus,
     CampusPod,
     CityRunBatch,
+    CrateType,
     DietaryTag,
     OrderItem,
     PaymentStatus,
+    PickupStatus,
     PickupToken,
     PodOrder,
 )
@@ -22,6 +24,12 @@ from app.modules.mcp_client.catalog import VADODARA_RESTAURANTS
 
 def _qr_hash(token_code: str, batch_id: int) -> str:
     return hashlib.sha256(f"rasadhara:{batch_id}:{token_code}".encode()).hexdigest()[:24]
+
+
+def _crate_type_for_tag(tag: DietaryTag) -> CrateType:
+    if tag in (DietaryTag.PURE_VEG, DietaryTag.JAIN):
+        return CrateType.PURE_VEG_JAIN
+    return CrateType.NON_VEG_HALAL
 
 
 def _crate_for_tag(tag: DietaryTag) -> str:
@@ -110,6 +118,7 @@ async def seed_database(session: AsyncSession) -> Dict[str, int]:
             solo_fee_inr=85,
             pooled_fee_inr=pooled_fee,
             status=status,
+            rider_stage=2 if status == BatchStatus.DISPATCHED else 0,
             mcp_cart_ref=f"SWG-MCP-{pod_code[:3]}-{rest_id[-2:]}",
         )
 
@@ -157,14 +166,32 @@ async def seed_database(session: AsyncSession) -> Dict[str, int]:
         ("Tanvi", "Shastri C-119"),
     ]
 
+    # Track used crate slots per (batch_id, crate_type) so #PU-TAG-08 owns Slot #04 cleanly
+    used_slots: Dict[tuple, set] = {}
+
+    def _alloc_slot(batch_id: int, ctype: CrateType, preferred: int | None = None) -> int:
+        key = (batch_id, ctype)
+        taken = used_slots.setdefault(key, {4} if batch_id == kareem_batch.id and ctype == CrateType.NON_VEG_HALAL else set())
+        if preferred is not None:
+            taken.add(preferred)
+            return preferred
+        candidate = 1
+        while candidate in taken:
+            candidate += 1
+        taken.add(candidate)
+        return candidate
+
     all_orders_created: List[PodOrder] = []
     for idx, (name, room, item_id, item_name, price, tag, pay_status, token_code, pin) in enumerate(roommate_specs, start=1):
+        ctype = _crate_type_for_tag(tag)
+        slot_num = _alloc_slot(kareem_batch.id, ctype, preferred=4 if token_code == "#PU-TAG-08" else None)
         order = PodOrder(
             batch_id=kareem_batch.id,
             student_name=name,
             bhawan_room=room,
             food_subtotal_inr=price,
             delivery_share_inr=kareem_batch.pooled_fee_inr,
+            student_rewards_applied=False,
             payment_status=pay_status,
             upi_ref=f"UPI-TAG-{100 + idx}" if pay_status != PaymentStatus.PENDING else None,
             mcp_order_ref=f"SWG-ORD-TAG-{100 + idx}",
@@ -189,6 +216,9 @@ async def seed_database(session: AsyncSession) -> Dict[str, int]:
                 qr_hash=_qr_hash(token_code, kareem_batch.id),
                 handover_pin=pin,
                 crate_label=_crate_for_tag(tag),
+                crate_type=ctype,
+                slot_number=slot_num,
+                status=PickupStatus.LOADED,
             )
         )
         all_orders_created.append(order)
@@ -199,6 +229,8 @@ async def seed_database(session: AsyncSession) -> Dict[str, int]:
         item_name = "Subz & Paneer Dum Biryani" if is_veg else "Murgh Dum Biryani (Single Bowl + Raita)"
         price = 139 if is_veg else 149
         tag = DietaryTag.PURE_VEG if is_veg else DietaryTag.HALAL
+        ctype = _crate_type_for_tag(tag)
+        slot_num = _alloc_slot(kareem_batch.id, ctype)
         token_code = f"#PU-TAG-{11 + idx:02d}"
         pin = f"{(3400 + idx * 137) % 9000 + 1000}"
         order = PodOrder(
@@ -207,6 +239,7 @@ async def seed_database(session: AsyncSession) -> Dict[str, int]:
             bhawan_room=room,
             food_subtotal_inr=price,
             delivery_share_inr=kareem_batch.pooled_fee_inr,
+            student_rewards_applied=False,
             payment_status=PaymentStatus.PAID,
             upi_ref=f"UPI-TAG-{200 + idx}",
             mcp_order_ref=f"SWG-ORD-TAG-{200 + idx}",
@@ -231,6 +264,9 @@ async def seed_database(session: AsyncSession) -> Dict[str, int]:
                 qr_hash=_qr_hash(token_code, kareem_batch.id),
                 handover_pin=pin,
                 crate_label=_crate_for_tag(tag),
+                crate_type=ctype,
+                slot_number=slot_num,
+                status=PickupStatus.LOADED,
             )
         )
 
@@ -244,12 +280,15 @@ async def seed_database(session: AsyncSession) -> Dict[str, int]:
         (waghodia_batch, "Neha", "Limda PG #14", "PD-TND-PIZ-01", "Tandoori Paneer Personal 8\" Thin Crust Pizza", 149, DietaryTag.PURE_VEG, "#PU-WAG-01", "9025"),
     ]
     for idx, (b, name, room, item_id, item_name, price, tag, token_code, pin) in enumerate(secondary_seeds, start=1):
+        ctype = _crate_type_for_tag(tag)
+        slot_num = _alloc_slot(b.id, ctype)
         order = PodOrder(
             batch_id=b.id,
             student_name=name,
             bhawan_room=room,
             food_subtotal_inr=price,
             delivery_share_inr=b.pooled_fee_inr,
+            student_rewards_applied=False,
             payment_status=PaymentStatus.PAID,
             upi_ref=f"UPI-SEC-{idx}",
             mcp_order_ref=f"SWG-ORD-SEC-{idx}",
@@ -274,6 +313,9 @@ async def seed_database(session: AsyncSession) -> Dict[str, int]:
                 qr_hash=_qr_hash(token_code, b.id),
                 handover_pin=pin,
                 crate_label=_crate_for_tag(tag),
+                crate_type=ctype,
+                slot_number=slot_num,
+                status=PickupStatus.LOADED,
             )
         )
 
@@ -319,3 +361,15 @@ async def seed_database(session: AsyncSession) -> Dict[str, int]:
 
     await session.commit()
     return {"seeded": 1, "batches": len(batches), "pods": len(pods_data)}
+
+
+if __name__ == "__main__":
+    import asyncio
+    from app.core.database import AsyncSessionLocal
+
+    async def _run_seed() -> None:
+        async with AsyncSessionLocal() as session:
+            result = await seed_database(session)
+            print("Seed result:", result)
+
+    asyncio.run(_run_seed())

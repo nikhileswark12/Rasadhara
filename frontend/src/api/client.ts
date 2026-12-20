@@ -1,6 +1,7 @@
 import { demoApi } from "./demoStore";
 import type {
   AIDiscoverResponse,
+  BatchCratesResponse,
   BatchDetail,
   BatchStatus,
   BatchSummary,
@@ -13,6 +14,7 @@ import type {
   PickupVerifyResponse,
   PodOrder,
   RestaurantMenuResponse,
+  RewardsToggleResponse,
 } from "./types";
 
 const RAW_API_URL = (import.meta.env.VITE_API_URL || "").trim().replace(/\/+$/, "");
@@ -117,6 +119,11 @@ export const api = {
       `/api/batches/${batchId}`,
       () => demoApi.getBatchDetail(batchId)
     ),
+  getBatchCrates: (batchId: number) =>
+    apiFetchWithFallback<BatchCratesResponse>(
+      `/api/batches/${batchId}/crates`,
+      () => demoApi.getBatchCrates(batchId)
+    ),
   getRestaurantMenu: (restaurantId: string) =>
     apiFetchWithFallback<RestaurantMenuResponse>(
       `/api/restaurants/${encodeURIComponent(restaurantId)}/menu`,
@@ -187,6 +194,15 @@ export const api = {
       () => demoApi.markOrderPaid(orderId),
       { method: "POST" }
     ),
+  toggleOrderRewards: (orderId: number, applied: boolean) =>
+    apiFetchWithFallback<RewardsToggleResponse>(
+      `/api/orders/${orderId}/rewards`,
+      () => demoApi.toggleOrderRewards(orderId, applied),
+      {
+        method: "PATCH",
+        body: JSON.stringify({ applied }),
+      }
+    ),
   aiDiscover: (payload: {
     prompt: string;
     pod_code?: string;
@@ -228,5 +244,29 @@ export const api = {
         method: "POST",
         body: JSON.stringify({ status }),
       }
+    ),
+  demoFillBatchTo20: (batchId: number) =>
+    apiFetchWithFallback<BatchSummary>(
+      `/api/demo/fill-batch/${batchId}`,
+      () => demoApi.demoFillBatchTo20(batchId),
+      { method: "POST" }
+    ),
+  demoTriggerUnderfill: (batchId: number) =>
+    apiFetchWithFallback<BatchSummary>(
+      `/api/demo/underfill-batch/${batchId}`,
+      () => demoApi.demoTriggerUnderfill(batchId),
+      { method: "POST" }
+    ),
+  demoAdvanceRider: (batchId: number) =>
+    apiFetchWithFallback<BatchSummary>(
+      `/api/demo/advance-rider/${batchId}`,
+      () => demoApi.demoAdvanceRider(batchId),
+      { method: "POST" }
+    ),
+  demoResetState: () =>
+    apiFetchWithFallback<{ reset: boolean }>(
+      "/api/demo/reset",
+      () => demoApi.demoResetState(),
+      { method: "POST" }
     ),
 };

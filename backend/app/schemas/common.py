@@ -3,7 +3,7 @@ from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, Field
 
-from app.models.domain import AuditLayer, BatchStatus, DietaryTag, PaymentStatus
+from app.models.domain import AuditLayer, BatchStatus, CrateType, DietaryTag, PaymentStatus, PickupStatus
 
 
 class MCPTraceEntry(BaseModel):
@@ -58,6 +58,9 @@ class PickupTokenOut(BaseModel):
     qr_hash: str
     handover_pin: str
     crate_label: str
+    crate_type: CrateType = CrateType.NON_VEG_HALAL
+    slot_number: int = 1
+    status: PickupStatus = PickupStatus.LOADED
     collected_at: Optional[datetime] = None
     student_name: Optional[str] = None
     bhawan_room: Optional[str] = None
@@ -72,6 +75,7 @@ class PodOrderOut(BaseModel):
     bhawan_room: str
     food_subtotal_inr: int
     delivery_share_inr: int
+    student_rewards_applied: bool = False
     total_payable_inr: int = 0
     solo_fee_inr: int = 85
     savings_inr: int = 0
@@ -109,6 +113,7 @@ class BatchSummaryOut(BaseModel):
     next_tier_fee_inr: int
     savings_vs_solo_inr: int
     status: BatchStatus
+    rider_stage: int = 0
     merged_into_batch_id: Optional[int] = None
     fallback_note: Optional[str] = None
     mcp_cart_ref: Optional[str] = None
@@ -246,3 +251,38 @@ class OpsOverviewOut(BaseModel):
     batches: List[BatchSummaryOut]
     recent_audit_logs: List[AuditLogOut]
     pickup_tokens: List[PickupTokenOut]
+
+
+class RewardsToggleRequest(BaseModel):
+    applied: bool
+
+
+class RewardsToggleResponse(BaseModel):
+    order: PodOrderOut
+    batch: BatchSummaryOut
+    orders: List[PodOrderOut]
+
+
+class CrateSlotOut(BaseModel):
+    slot_number: int
+    status: Literal["Loaded", "Collected", "Empty"]
+    token_code: Optional[str] = None
+    student_name: Optional[str] = None
+    token: Optional[PickupTokenOut] = None
+
+
+class CrateCompartmentOut(BaseModel):
+    crate_type: CrateType
+    label: str
+    capacity: int
+    filled: int
+    collected: int
+    temp_c: int
+    slots: List[CrateSlotOut]
+
+
+class BatchCratesResponse(BaseModel):
+    batch_id: int
+    crate_a: CrateCompartmentOut
+    crate_b: CrateCompartmentOut
+    tokens: List[PickupTokenOut]

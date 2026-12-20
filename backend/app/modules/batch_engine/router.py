@@ -1,3 +1,5 @@
+import asyncio
+import json
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect
@@ -7,6 +9,7 @@ from app.core.database import get_db
 from app.core.ws_manager import ws_manager
 from app.modules.batch_engine.service import (
     apply_batch_fallback,
+    get_batch_crates,
     get_batch_detail,
     join_batch_locked,
     list_batches,
@@ -15,6 +18,7 @@ from app.modules.batch_engine.service import (
 )
 from app.modules.mcp_client.provider import get_commerce_provider
 from app.schemas.common import (
+    BatchCratesResponse,
     BatchDetailOut,
     BatchSummaryOut,
     CampusPodOut,
@@ -45,6 +49,11 @@ async def get_batches(
 @router.get("/api/batches/{batch_id}", response_model=BatchDetailOut)
 async def get_batch(batch_id: int, db: AsyncSession = Depends(get_db)) -> BatchDetailOut:
     return await get_batch_detail(db, batch_id)
+
+
+@router.get("/api/batches/{batch_id}/crates", response_model=BatchCratesResponse)
+async def get_crates_for_batch(batch_id: int, db: AsyncSession = Depends(get_db)) -> BatchCratesResponse:
+    return await get_batch_crates(db, batch_id)
 
 
 @router.post("/api/batches/{batch_id}/join", response_model=JoinBatchResponse)
@@ -89,10 +98,25 @@ async def get_restaurant_menu(restaurant_id: str) -> Dict[str, Any]:
 async def batch_websocket(batch_id: int, websocket: WebSocket) -> None:
     await ws_manager.connect(batch_id, websocket)
     try:
+        await websocket.send_json({"event": "CONNECTED", "batch_id": batch_id})
         while True:
-            # Keep connection alive; ignore client pings or echo ack
-            msg = await websocket.receive_text()
-            if msg == "ping":
-                await websocket.send_json({"event": "PONG", "batch_id": batch_id})
-    except WebSocketDisconnect:
+            try:
+                msg = await asyncio.wait_for(websocket.receive_text(), timeout=30.0)
+            except asyncio.TimeoutError:
+                # Server heartbeat keepalive to prevent idle drops
+                await websocket.send_json({"event": "KEEPALIVE", "batch_id": batch_id})
+                continue
+
+            is_ping = msg == "ping"
+            if not is_ping and msg.startswith("{"):
+                try:
+                    parsed = json.loads(msg)
+                    is_ping = parsed.get("type") == "ping" or parsed.get("event") == "PING"
+                except json.JSONDecodeError:
+                    pass
+            if is_ping:
+                await websocket.send_json({"event": "PONG", "type": "pong", "batch_id": batch_id})
+    except (WebSocketDisconnect, asyncio.CancelledError, RuntimeError):
+        pass
+    finally:
         ws_manager.disconnect(batch_id, websocket)
