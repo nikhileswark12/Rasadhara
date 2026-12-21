@@ -3,7 +3,7 @@ from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, Field
 
-from app.models.domain import AuditLayer, BatchStatus, DietaryTag, PaymentStatus
+from app.models.domain import AuditLayer, BatchStatus, CrateType, DietaryTag, PaymentStatus, PickupStatus
 
 
 class MCPTraceEntry(BaseModel):
@@ -12,6 +12,7 @@ class MCPTraceEntry(BaseModel):
     tool: str
     status: str
     latency_ms: int
+    cache: Optional[Literal["REDIS_HIT", "MEMORY_HIT", "MISS"]] = None
     request: Dict[str, Any] = Field(default_factory=dict)
     response_preview: Dict[str, Any] = Field(default_factory=dict)
     timestamp: str
@@ -58,6 +59,9 @@ class PickupTokenOut(BaseModel):
     qr_hash: str
     handover_pin: str
     crate_label: str
+    crate_type: CrateType = CrateType.NON_VEG_HALAL
+    slot_number: int = 1
+    status: PickupStatus = PickupStatus.LOADED
     collected_at: Optional[datetime] = None
     student_name: Optional[str] = None
     bhawan_room: Optional[str] = None
@@ -72,6 +76,7 @@ class PodOrderOut(BaseModel):
     bhawan_room: str
     food_subtotal_inr: int
     delivery_share_inr: int
+    student_rewards_applied: bool = False
     total_payable_inr: int = 0
     solo_fee_inr: int = 85
     savings_inr: int = 0
@@ -109,6 +114,7 @@ class BatchSummaryOut(BaseModel):
     next_tier_fee_inr: int
     savings_vs_solo_inr: int
     status: BatchStatus
+    rider_stage: int = 0
     merged_into_batch_id: Optional[int] = None
     fallback_note: Optional[str] = None
     mcp_cart_ref: Optional[str] = None
@@ -174,6 +180,7 @@ class AIDiscoverRequest(BaseModel):
 
 
 class AIDiscoverFilters(BaseModel):
+    search_query: str = ""
     dietary_tags: List[DietaryTag] = Field(default_factory=list)
     max_budget_per_person_inr: int = Field(default=220, ge=50, le=2000)
     group_size: int = Field(default=1, ge=1, le=20)
@@ -186,6 +193,11 @@ class AIComboItem(BaseModel):
     item_name: str
     unit_price_inr: int
     dietary_tag: DietaryTag
+    category: Optional[str] = None
+    description: Optional[str] = None
+    image_url: Optional[str] = None
+    variant_summary: Optional[str] = None
+    in_stock: bool = True
     protein_g: Optional[int] = None
     calories: Optional[int] = None
 
@@ -197,6 +209,7 @@ class AIComboRecommendation(BaseModel):
     distance_km: float
     batch_id: Optional[int] = None
     run_slot: str
+    is_live_mcp: bool = False
     current_orders: int
     target_orders: int
     pooled_fee_inr: int
@@ -208,13 +221,17 @@ class AIComboRecommendation(BaseModel):
     solo_total_per_person_inr: int
     savings_per_person_inr: int
     within_budget: bool
+    over_budget_by_inr: int = 0
     batch_eligible: bool
     match_reason: str
 
 
 class AIDiscoverResponse(BaseModel):
     filters: AIDiscoverFilters
+    source_badge: str = "SEED_FALLBACK + PYTHON_SPLIT"
     recommendations: List[AIComboRecommendation]
+    popular_alternatives: List[AIComboRecommendation] = Field(default_factory=list)
+    notice: Optional[str] = None
     mcp_traces: List[MCPTraceEntry]
 
 
@@ -246,3 +263,38 @@ class OpsOverviewOut(BaseModel):
     batches: List[BatchSummaryOut]
     recent_audit_logs: List[AuditLogOut]
     pickup_tokens: List[PickupTokenOut]
+
+
+class RewardsToggleRequest(BaseModel):
+    applied: bool
+
+
+class RewardsToggleResponse(BaseModel):
+    order: PodOrderOut
+    batch: BatchSummaryOut
+    orders: List[PodOrderOut]
+
+
+class CrateSlotOut(BaseModel):
+    slot_number: int
+    status: Literal["Loaded", "Collected", "Empty"]
+    token_code: Optional[str] = None
+    student_name: Optional[str] = None
+    token: Optional[PickupTokenOut] = None
+
+
+class CrateCompartmentOut(BaseModel):
+    crate_type: CrateType
+    label: str
+    capacity: int
+    filled: int
+    collected: int
+    temp_c: int
+    slots: List[CrateSlotOut]
+
+
+class BatchCratesResponse(BaseModel):
+    batch_id: int
+    crate_a: CrateCompartmentOut
+    crate_b: CrateCompartmentOut
+    tokens: List[PickupTokenOut]

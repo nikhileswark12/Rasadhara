@@ -1,11 +1,13 @@
 import { demoApi } from "./demoStore";
 import type {
   AIDiscoverResponse,
+  BatchCratesResponse,
   BatchDetail,
   BatchStatus,
   BatchSummary,
   CampusPod,
   DietaryTag,
+  MCPStatusResponse,
   MCPTraceEntry,
   OpsOverviewResponse,
   PickupToken,
@@ -13,12 +15,14 @@ import type {
   PickupVerifyResponse,
   PodOrder,
   RestaurantMenuResponse,
+  RewardsToggleResponse,
 } from "./types";
 
 const RAW_API_URL = (import.meta.env.VITE_API_URL || "").trim().replace(/\/+$/, "");
 const SHOULD_TRY_LIVE = Boolean(RAW_API_URL) || import.meta.env.DEV;
 
 let demoMode = !SHOULD_TRY_LIVE;
+let mcpStatusPromise: Promise<MCPStatusResponse> | null = null;
 const demoListeners = new Set<(active: boolean) => void>();
 
 export function isDemoModeActive(): boolean {
@@ -41,6 +45,21 @@ function activateDemoMode(): void {
 
 export function getApiBaseUrl(): string {
   return RAW_API_URL;
+}
+
+export function canConnectLiveMcp(): boolean {
+  if (demoMode || !SHOULD_TRY_LIVE) return false;
+  if (typeof window !== "undefined") {
+    const host = window.location.hostname;
+    if (!RAW_API_URL && host !== "localhost" && host !== "127.0.0.1") {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function getMcpAuthStartUrl(): string {
+  return `${RAW_API_URL}/api/mcp/auth/start`;
 }
 
 export function getWebSocketUrl(batchId: number): string | null {
@@ -117,9 +136,19 @@ export const api = {
       `/api/batches/${batchId}`,
       () => demoApi.getBatchDetail(batchId)
     ),
+  getBatchCrates: (batchId: number) =>
+    apiFetchWithFallback<BatchCratesResponse>(
+      `/api/batches/${batchId}/crates`,
+      () => demoApi.getBatchCrates(batchId)
+    ),
   getRestaurantMenu: (restaurantId: string) =>
     apiFetchWithFallback<RestaurantMenuResponse>(
       `/api/restaurants/${encodeURIComponent(restaurantId)}/menu`,
+      () => demoApi.getRestaurantMenu(restaurantId)
+    ),
+  getLiveMcpRestaurantMenu: (restaurantId: string) =>
+    apiFetchWithFallback<RestaurantMenuResponse>(
+      `/api/mcp/restaurants/${encodeURIComponent(restaurantId)}/menu`,
       () => demoApi.getRestaurantMenu(restaurantId)
     ),
   joinBatch: (
@@ -187,6 +216,15 @@ export const api = {
       () => demoApi.markOrderPaid(orderId),
       { method: "POST" }
     ),
+  toggleOrderRewards: (orderId: number, applied: boolean) =>
+    apiFetchWithFallback<RewardsToggleResponse>(
+      `/api/orders/${orderId}/rewards`,
+      () => demoApi.toggleOrderRewards(orderId, applied),
+      {
+        method: "PATCH",
+        body: JSON.stringify({ applied }),
+      }
+    ),
   aiDiscover: (payload: {
     prompt: string;
     pod_code?: string;
@@ -229,4 +267,51 @@ export const api = {
         body: JSON.stringify({ status }),
       }
     ),
+  demoFillBatchTo20: (batchId: number) =>
+    apiFetchWithFallback<BatchSummary>(
+      `/api/demo/fill-batch/${batchId}`,
+      () => demoApi.demoFillBatchTo20(batchId),
+      { method: "POST" }
+    ),
+  demoTriggerUnderfill: (batchId: number) =>
+    apiFetchWithFallback<BatchSummary>(
+      `/api/demo/underfill-batch/${batchId}`,
+      () => demoApi.demoTriggerUnderfill(batchId),
+      { method: "POST" }
+    ),
+  demoAdvanceRider: (batchId: number) =>
+    apiFetchWithFallback<BatchSummary>(
+      `/api/demo/advance-rider/${batchId}`,
+      () => demoApi.demoAdvanceRider(batchId),
+      { method: "POST" }
+    ),
+  demoResetState: () =>
+    apiFetchWithFallback<{ reset: boolean }>(
+      "/api/demo/reset",
+      () => demoApi.demoResetState(),
+      { method: "POST" }
+    ),
+  getMcpStatus: (force = false) => {
+    if (demoMode || !SHOULD_TRY_LIVE) {
+      return Promise.resolve(demoApi.getMcpStatus());
+    }
+    if (!force && mcpStatusPromise) {
+      return mcpStatusPromise;
+    }
+    mcpStatusPromise = apiFetchWithFallback<MCPStatusResponse>(
+      "/api/mcp/status",
+      () => demoApi.getMcpStatus()
+    );
+    return mcpStatusPromise;
+  },
+  disconnectMcp: async () => {
+    mcpStatusPromise = null;
+    const res = await apiFetchWithFallback<MCPStatusResponse>(
+      "/api/mcp/auth/disconnect",
+      () => demoApi.getMcpStatus(),
+      { method: "POST" }
+    );
+    mcpStatusPromise = Promise.resolve(res);
+    return res;
+  },
 };

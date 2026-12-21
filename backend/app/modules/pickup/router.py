@@ -13,11 +13,12 @@ from app.models.domain import (
     BatchStatus,
     CampusPod,
     CityRunBatch,
+    PickupStatus,
     PickupToken,
     PodOrder,
     utcnow,
 )
-from app.modules.batch_engine.service import serialize_batch
+from app.modules.batch_engine.service import invalidate_batch_caches, serialize_batch, serialize_pickup_token
 from app.modules.mcp_client.provider import get_commerce_provider
 from app.schemas.common import (
     MCPTraceEntry,
@@ -31,13 +32,14 @@ router = APIRouter(tags=["pickup"])
 
 def _build_corridor_stages(batch: CityRunBatch, pod: CampusPod) -> List[Dict[str, Any]]:
     status = batch.status
-    stage_idx = 0
+    status_stage = 0
     if status in (BatchStatus.LOCKED, BatchStatus.PREPARING):
-        stage_idx = 1
+        status_stage = 1
     elif status == BatchStatus.DISPATCHED:
-        stage_idx = 2
+        status_stage = 2
     elif status in (BatchStatus.AT_POD, BatchStatus.COMPLETED):
-        stage_idx = 3
+        status_stage = 3
+    stage_idx = max(int(batch.rider_stage or 0), status_stage)
 
     return [
         {
@@ -96,18 +98,7 @@ async def get_pickup_tracking(batch_id: int, db: AsyncSession = Depends(get_db))
     tracking_info, mcp_trace = await provider.get_order_tracking(batch.mcp_cart_ref or f"SWG-BATCH-{batch.id}")
 
     tokens = [
-        PickupTokenOut(
-            id=t.id,
-            batch_id=t.batch_id,
-            pod_order_id=t.pod_order_id,
-            token_code=t.token_code,
-            qr_hash=t.qr_hash,
-            handover_pin=t.handover_pin,
-            crate_label=t.crate_label,
-            collected_at=t.collected_at,
-            student_name=o.student_name,
-            bhawan_room=o.bhawan_room,
-        )
+        serialize_pickup_token(t, student_name=o.student_name, bhawan_room=o.bhawan_room)
         for t, o in tokens_rows
     ]
 
@@ -164,25 +155,30 @@ async def verify_pickup_token(
             batch_id=token.batch_id,
         )
 
-    already = token.collected_at is not None
+    already = token.collected_at is not None or token.status == PickupStatus.COLLECTED
     if not already:
         token.collected_at = utcnow()
+        token.status = PickupStatus.COLLECTED
         db.add(
             BatchAuditLog(
                 batch_id=token.batch_id,
                 layer=AuditLayer.RASADHARA_ENGINE,
                 action="rasadhara.pickup_verified",
-                summary=f"Handover verified for {token.token_code} ({order.student_name}, {order.bhawan_room}) from {token.crate_label}.",
+                summary=f"Handover verified for {token.token_code} ({order.student_name}, {order.bhawan_room}) from {token.crate_label} (Slot #{token.slot_number:02d}).",
                 payload_json={
                     "token_code": token.token_code,
                     "pod_order_id": order.id,
                     "crate_label": token.crate_label,
+                    "crate_type": token.crate_type.value,
+                    "slot_number": token.slot_number,
+                    "status": token.status.value,
                     "collected_at": token.collected_at.isoformat(),
                 },
             )
         )
         await db.commit()
         await db.refresh(token)
+        await invalidate_batch_caches()
 
         batch = (await db.execute(select(CityRunBatch).where(CityRunBatch.id == token.batch_id))).scalar_one()
         pod = (await db.execute(select(CampusPod).where(CampusPod.id == batch.pod_id))).scalar_one()
@@ -191,22 +187,14 @@ async def verify_pickup_token(
             {
                 "event": "PICKUP_COLLECTED",
                 "token_code": token.token_code,
+                "crate_type": token.crate_type.value,
+                "slot_number": token.slot_number,
+                "message": f"Pickup verified for {token.token_code} (Slot #{token.slot_number:02d})",
                 "batch": serialize_batch(batch, pod).model_dump(mode="json"),
             },
         )
 
-    token_out = PickupTokenOut(
-        id=token.id,
-        batch_id=token.batch_id,
-        pod_order_id=token.pod_order_id,
-        token_code=token.token_code,
-        qr_hash=token.qr_hash,
-        handover_pin=token.handover_pin,
-        crate_label=token.crate_label,
-        collected_at=token.collected_at,
-        student_name=order.student_name,
-        bhawan_room=order.bhawan_room,
-    )
+    token_out = serialize_pickup_token(token, student_name=order.student_name, bhawan_room=order.bhawan_room)
 
     trace = MCPTraceEntry(
         layer="RASADHARA_ENGINE",

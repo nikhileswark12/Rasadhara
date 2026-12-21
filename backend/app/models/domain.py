@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from sqlalchemy import (
+    Boolean,
     DateTime,
     Enum as SAEnum,
     Float,
@@ -53,6 +54,16 @@ class AuditLayer(str, enum.Enum):
     RASADHARA_ENGINE = "RASADHARA_ENGINE"
 
 
+class CrateType(str, enum.Enum):
+    PURE_VEG_JAIN = "PURE_VEG_JAIN"
+    NON_VEG_HALAL = "NON_VEG_HALAL"
+
+
+class PickupStatus(str, enum.Enum):
+    LOADED = "LOADED"
+    COLLECTED = "COLLECTED"
+
+
 class CampusPod(Base):
     """Parul University hostel / PG drop cluster."""
 
@@ -101,6 +112,7 @@ class CityRunBatch(Base):
         nullable=False,
         index=True,
     )
+    rider_stage: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     merged_into_batch_id: Mapped[Optional[int]] = mapped_column(
         ForeignKey("city_run_batches.id", ondelete="SET NULL"),
         nullable=True,
@@ -132,6 +144,7 @@ class PodOrder(Base):
     bhawan_room: Mapped[str] = mapped_column(String(120), nullable=False)
     food_subtotal_inr: Mapped[int] = mapped_column(Integer, nullable=False)
     delivery_share_inr: Mapped[int] = mapped_column(Integer, default=20, nullable=False)
+    student_rewards_applied: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     payment_status: Mapped[PaymentStatus] = mapped_column(
         SAEnum(PaymentStatus, name="payment_status_enum"),
         default=PaymentStatus.PENDING,
@@ -187,6 +200,17 @@ class PickupToken(Base):
     qr_hash: Mapped[str] = mapped_column(String(128), nullable=False)
     handover_pin: Mapped[str] = mapped_column(String(8), nullable=False)
     crate_label: Mapped[str] = mapped_column(String(120), nullable=False)
+    crate_type: Mapped[CrateType] = mapped_column(
+        SAEnum(CrateType, name="crate_type_enum"),
+        default=CrateType.NON_VEG_HALAL,
+        nullable=False,
+    )
+    slot_number: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    status: Mapped[PickupStatus] = mapped_column(
+        SAEnum(PickupStatus, name="pickup_status_enum"),
+        default=PickupStatus.LOADED,
+        nullable=False,
+    )
     collected_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 

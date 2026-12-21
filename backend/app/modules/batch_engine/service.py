@@ -8,6 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.core.cache import cache_service
 from app.core.ws_manager import ws_manager
 from app.models.domain import (
     AuditLayer,
@@ -15,9 +16,11 @@ from app.models.domain import (
     BatchStatus,
     CampusPod,
     CityRunBatch,
+    CrateType,
     DietaryTag,
     OrderItem,
     PaymentStatus,
+    PickupStatus,
     PickupToken,
     PodOrder,
     utcnow,
@@ -25,8 +28,12 @@ from app.models.domain import (
 from app.modules.mcp_client.provider import CommerceProvider
 from app.schemas.common import (
     AuditLogOut,
+    BatchCratesResponse,
     BatchDetailOut,
     BatchSummaryOut,
+    CampusPodOut,
+    CrateCompartmentOut,
+    CrateSlotOut,
     FallbackRequest,
     FallbackResponse,
     JoinBatchRequest,
@@ -59,7 +66,7 @@ def _compute_pooled_fee(order_count: int) -> int:
 
 def _crate_for_items(tags: List[DietaryTag]) -> str:
     if any(t == DietaryTag.NORTH_EAST for t in tags):
-        return "Crate C • North-East Thermal Insulated"
+        return "Crate B • Non-Veg & North-East Segregated"
     if any(t in (DietaryTag.NON_VEG, DietaryTag.HALAL) for t in tags):
         if any(t == DietaryTag.HALAL for t in tags):
             return "Crate B • Non-Veg (Halal) Segregated"
@@ -67,6 +74,34 @@ def _crate_for_items(tags: List[DietaryTag]) -> str:
     if any(t == DietaryTag.JAIN for t in tags):
         return "Crate A • Pure Veg & Jain Segregated"
     return "Crate A • Pure Veg Segregated"
+
+
+def _crate_type_for_items(tags: List[DietaryTag]) -> CrateType:
+    if tags and all(t in (DietaryTag.PURE_VEG, DietaryTag.JAIN) for t in tags):
+        return CrateType.PURE_VEG_JAIN
+    return CrateType.NON_VEG_HALAL
+
+
+def serialize_pickup_token(
+    token: PickupToken,
+    student_name: Optional[str] = None,
+    bhawan_room: Optional[str] = None,
+) -> PickupTokenOut:
+    return PickupTokenOut(
+        id=token.id,
+        batch_id=token.batch_id,
+        pod_order_id=token.pod_order_id,
+        token_code=token.token_code,
+        qr_hash=token.qr_hash,
+        handover_pin=token.handover_pin,
+        crate_label=token.crate_label,
+        crate_type=token.crate_type,
+        slot_number=token.slot_number,
+        status=token.status,
+        collected_at=token.collected_at,
+        student_name=student_name,
+        bhawan_room=bhawan_room,
+    )
 
 
 def serialize_batch(batch: CityRunBatch, pod: CampusPod) -> BatchSummaryOut:
@@ -97,6 +132,7 @@ def serialize_batch(batch: CityRunBatch, pod: CampusPod) -> BatchSummaryOut:
         next_tier_fee_inr=next_tier_fee,
         savings_vs_solo_inr=savings,
         status=batch.status,
+        rider_stage=batch.rider_stage,
         merged_into_batch_id=batch.merged_into_batch_id,
         fallback_note=batch.fallback_note,
         mcp_cart_ref=batch.mcp_cart_ref,
@@ -109,15 +145,8 @@ def serialize_order(order: PodOrder, solo_fee_inr: int = 85) -> PodOrderOut:
     items_out = [OrderItemOut.model_validate(i) for i in order.items]
     token_out = None
     if order.pickup_token is not None:
-        token_out = PickupTokenOut(
-            id=order.pickup_token.id,
-            batch_id=order.pickup_token.batch_id,
-            pod_order_id=order.pickup_token.pod_order_id,
-            token_code=order.pickup_token.token_code,
-            qr_hash=order.pickup_token.qr_hash,
-            handover_pin=order.pickup_token.handover_pin,
-            crate_label=order.pickup_token.crate_label,
-            collected_at=order.pickup_token.collected_at,
+        token_out = serialize_pickup_token(
+            order.pickup_token,
             student_name=order.student_name,
             bhawan_room=order.bhawan_room,
         )
@@ -128,6 +157,7 @@ def serialize_order(order: PodOrder, solo_fee_inr: int = 85) -> PodOrderOut:
         bhawan_room=order.bhawan_room,
         food_subtotal_inr=order.food_subtotal_inr,
         delivery_share_inr=order.delivery_share_inr,
+        student_rewards_applied=order.student_rewards_applied,
         total_payable_inr=order.food_subtotal_inr + order.delivery_share_inr,
         solo_fee_inr=solo_fee_inr,
         savings_inr=max(0, solo_fee_inr - order.delivery_share_inr),
@@ -140,12 +170,37 @@ def serialize_order(order: PodOrder, solo_fee_inr: int = 85) -> PodOrderOut:
     )
 
 
-async def list_pods(db: AsyncSession) -> List[CampusPod]:
+PODS_CACHE_KEY = "rasadhara:v1:pods"
+PODS_TTL_SECONDS = 600
+BATCHES_CACHE_PREFIX = "rasadhara:v1:batches:"
+BATCHES_TTL_SECONDS = 30
+
+
+async def invalidate_batch_caches() -> None:
+    await cache_service.delete_prefix(BATCHES_CACHE_PREFIX)
+
+
+async def list_pods(db: AsyncSession) -> List[CampusPodOut]:
+    cached = await cache_service.get_json(PODS_CACHE_KEY)
+    if isinstance(cached, list):
+        return [CampusPodOut.model_validate(item) for item in cached]
+
     res = await db.execute(select(CampusPod).order_by(CampusPod.id.asc()))
-    return list(res.scalars().all())
+    pods = [CampusPodOut.model_validate(p) for p in res.scalars().all()]
+    await cache_service.set_json(
+        PODS_CACHE_KEY,
+        [p.model_dump(mode="json") for p in pods],
+        PODS_TTL_SECONDS,
+    )
+    return pods
 
 
 async def list_batches(db: AsyncSession, pod_code: Optional[str] = None) -> List[BatchSummaryOut]:
+    cache_key = f"{BATCHES_CACHE_PREFIX}{pod_code or 'all'}"
+    cached = await cache_service.get_json(cache_key)
+    if isinstance(cached, list):
+        return [BatchSummaryOut.model_validate(item) for item in cached]
+
     stmt = (
         select(CityRunBatch, CampusPod)
         .join(CampusPod, CityRunBatch.pod_id == CampusPod.id)
@@ -154,7 +209,13 @@ async def list_batches(db: AsyncSession, pod_code: Optional[str] = None) -> List
     if pod_code:
         stmt = stmt.where(CampusPod.code == pod_code)
     rows = (await db.execute(stmt)).all()
-    return [serialize_batch(batch, pod) for batch, pod in rows]
+    summaries = [serialize_batch(batch, pod) for batch, pod in rows]
+    await cache_service.set_json(
+        cache_key,
+        [b.model_dump(mode="json") for b in summaries],
+        BATCHES_TTL_SECONDS,
+    )
+    return summaries
 
 
 async def get_batch_detail(db: AsyncSession, batch_id: int) -> BatchDetailOut:
@@ -314,13 +375,14 @@ async def join_batch_locked(
     if batch.current_orders >= batch.max_capacity:
         batch.status = BatchStatus.LOCKED
 
-    # If tier dropped from Rs 20 to Rs 15 at 20 orders, pass savings to existing batch orders too
+    # If tier dropped from Rs 20 to Rs 15 at 20 orders, pass savings to existing non-rewards batch orders too
     if new_fee < prev_fee:
         existing_orders = (
             await db.execute(select(PodOrder).where(PodOrder.batch_id == batch.id))
         ).scalars().all()
         for ex in existing_orders:
-            ex.delivery_share_inr = new_fee
+            if not ex.student_rewards_applied:
+                ex.delivery_share_inr = new_fee
 
     new_order = PodOrder(
         batch_id=batch.id,
@@ -359,6 +421,23 @@ async def join_batch_locked(
     pin = f"{random.Random(new_order.id * 7919).randint(1000, 9999)}"
     qr_hash = hashlib.sha256(f"rasadhara:{batch.id}:{token_code}".encode()).hexdigest()[:24]
     crate_label = _crate_for_items(item_tags)
+    crate_type = _crate_type_for_items(item_tags)
+
+    existing_slots = set(
+        (
+            await db.execute(
+                select(PickupToken.slot_number).where(
+                    PickupToken.batch_id == batch.id,
+                    PickupToken.crate_type == crate_type,
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    slot_num = 1
+    while slot_num in existing_slots:
+        slot_num += 1
 
     token = PickupToken(
         batch_id=batch.id,
@@ -367,6 +446,9 @@ async def join_batch_locked(
         qr_hash=qr_hash,
         handover_pin=pin,
         crate_label=crate_label,
+        crate_type=crate_type,
+        slot_number=slot_num,
+        status=PickupStatus.LOADED,
     )
     db.add(token)
 
@@ -404,6 +486,7 @@ async def join_batch_locked(
     )
 
     await db.commit()
+    await invalidate_batch_caches()
 
     # Reload order with relationships
     loaded_order = (
@@ -568,7 +651,7 @@ async def apply_batch_fallback(
 
         for o in orders:
             o.batch_id = target.id
-            o.delivery_share_inr = target.pooled_fee_inr
+            o.delivery_share_inr = 0 if o.student_rewards_applied else target.pooled_fee_inr
         tokens = (
             await db.execute(select(PickupToken).where(PickupToken.batch_id == batch.id))
         ).scalars().all()
@@ -620,6 +703,7 @@ async def apply_batch_fallback(
 
     await db.commit()
     await db.refresh(batch)
+    await invalidate_batch_caches()
 
     trace = MCPTraceEntry(
         layer="RASADHARA_ENGINE",
@@ -644,4 +728,86 @@ async def apply_batch_fallback(
         affected_orders=affected,
         message=msg,
         traces=[trace],
+    )
+
+
+def _build_compartment(
+    crate_type: CrateType,
+    label: str,
+    base_capacity: int,
+    temp_c: int,
+    rows: List[Tuple[PickupToken, PodOrder]],
+) -> CrateCompartmentOut:
+    max_slot = max([t.slot_number for t, _ in rows], default=0)
+    capacity = max(base_capacity, max_slot, len(rows))
+    slots: List[CrateSlotOut] = [
+        CrateSlotOut(slot_number=idx, status="Empty")
+        for idx in range(1, capacity + 1)
+    ]
+
+    for token, order in rows:
+        target_idx = max(0, min(capacity - 1, token.slot_number - 1))
+        if slots[target_idx].status != "Empty":
+            free_idx = next((i for i, s in enumerate(slots) if s.status == "Empty"), target_idx)
+            target_idx = free_idx
+        tok_out = serialize_pickup_token(token, order.student_name, order.bhawan_room)
+        is_collected = token.status == PickupStatus.COLLECTED or token.collected_at is not None
+        slots[target_idx] = CrateSlotOut(
+            slot_number=target_idx + 1,
+            status="Collected" if is_collected else "Loaded",
+            token_code=token.token_code,
+            student_name=order.student_name,
+            token=tok_out,
+        )
+
+    filled = sum(1 for s in slots if s.status != "Empty")
+    collected = sum(1 for s in slots if s.status == "Collected")
+    return CrateCompartmentOut(
+        crate_type=crate_type,
+        label=label,
+        capacity=capacity,
+        filled=filled,
+        collected=collected,
+        temp_c=temp_c,
+        slots=slots,
+    )
+
+
+async def get_batch_crates(db: AsyncSession, batch_id: int) -> BatchCratesResponse:
+    batch = (
+        await db.execute(select(CityRunBatch).where(CityRunBatch.id == batch_id))
+    ).scalar_one_or_none()
+    if batch is None:
+        raise HTTPException(status_code=404, detail=f"Batch {batch_id} not found")
+
+    rows = (
+        await db.execute(
+            select(PickupToken, PodOrder)
+            .join(PodOrder, PickupToken.pod_order_id == PodOrder.id)
+            .where(PickupToken.batch_id == batch_id)
+            .order_by(PickupToken.slot_number.asc(), PickupToken.id.asc())
+        )
+    ).all()
+
+    crate_a_rows = [(t, o) for t, o in rows if t.crate_type == CrateType.PURE_VEG_JAIN]
+    crate_b_rows = [(t, o) for t, o in rows if t.crate_type == CrateType.NON_VEG_HALAL]
+
+    tokens_out = [serialize_pickup_token(t, o.student_name, o.bhawan_room) for t, o in rows]
+    return BatchCratesResponse(
+        batch_id=batch_id,
+        crate_a=_build_compartment(
+            CrateType.PURE_VEG_JAIN,
+            "Crate A — Pure Veg & Jain Only",
+            14,
+            66,
+            crate_a_rows,
+        ),
+        crate_b=_build_compartment(
+            CrateType.NON_VEG_HALAL,
+            "Crate B — Non-Veg & Halal Segregated",
+            10,
+            64,
+            crate_b_rows,
+        ),
+        tokens=tokens_out,
     )

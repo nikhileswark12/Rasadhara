@@ -13,12 +13,17 @@ export type BatchStatus =
 
 export type PaymentStatus = "PENDING" | "UPI_SENT" | "PAID" | "REFUNDED";
 
+export type CrateType = "PURE_VEG_JAIN" | "NON_VEG_HALAL";
+
+export type PickupStatus = "LOADED" | "COLLECTED";
+
 export interface MCPTraceEntry {
   layer: "SWIGGY_MCP" | "RASADHARA_ENGINE";
   provider: string;
   tool: string;
   status: string;
   latency_ms: number;
+  cache?: "REDIS_HIT" | "MEMORY_HIT" | "MISS" | null;
   request: Record<string, unknown>;
   response_preview: Record<string, unknown>;
   timestamp: string;
@@ -52,6 +57,9 @@ export interface PickupToken {
   qr_hash: string;
   handover_pin: string;
   crate_label: string;
+  crate_type?: CrateType;
+  slot_number?: number;
+  status?: PickupStatus;
   collected_at?: string | null;
   student_name?: string | null;
   bhawan_room?: string | null;
@@ -64,6 +72,7 @@ export interface PodOrder {
   bhawan_room: string;
   food_subtotal_inr: number;
   delivery_share_inr: number;
+  student_rewards_applied?: boolean;
   total_payable_inr: number;
   solo_fee_inr: number;
   savings_inr: number;
@@ -99,6 +108,7 @@ export interface BatchSummary {
   next_tier_fee_inr: number;
   savings_vs_solo_inr: number;
   status: BatchStatus;
+  rider_stage?: number;
   merged_into_batch_id?: number | null;
   fallback_note?: string | null;
   mcp_cart_ref?: string | null;
@@ -128,6 +138,11 @@ export interface RestaurantMenuItem {
   item_name: string;
   unit_price_inr: number;
   dietary_tag: DietaryTag;
+  category?: string | null;
+  description?: string | null;
+  image_url?: string | null;
+  variant_summary?: string | null;
+  in_stock?: boolean;
   protein_g?: number;
   calories?: number;
   keywords: string[];
@@ -143,12 +158,15 @@ export interface RestaurantMenuResponse {
     prep_mins: number;
     cuisine_tags: string[];
     dietary_tags: string[];
+    is_live_mcp?: boolean;
+    categories?: { title: string; items: RestaurantMenuItem[] }[];
     menu: RestaurantMenuItem[];
   };
   mcp_trace: MCPTraceEntry;
 }
 
 export interface AIDiscoverFilters {
+  search_query?: string;
   dietary_tags: DietaryTag[];
   max_budget_per_person_inr: number;
   group_size: number;
@@ -163,6 +181,7 @@ export interface AIComboRecommendation {
   distance_km: number;
   batch_id?: number | null;
   run_slot: string;
+  is_live_mcp?: boolean;
   current_orders: number;
   target_orders: number;
   pooled_fee_inr: number;
@@ -172,6 +191,11 @@ export interface AIComboRecommendation {
     item_name: string;
     unit_price_inr: number;
     dietary_tag: DietaryTag;
+    category?: string | null;
+    description?: string | null;
+    image_url?: string | null;
+    variant_summary?: string | null;
+    in_stock?: boolean;
     protein_g?: number | null;
     calories?: number | null;
   };
@@ -181,13 +205,17 @@ export interface AIComboRecommendation {
   solo_total_per_person_inr: number;
   savings_per_person_inr: number;
   within_budget: boolean;
+  over_budget_by_inr?: number;
   batch_eligible: boolean;
   match_reason: string;
 }
 
 export interface AIDiscoverResponse {
   filters: AIDiscoverFilters;
+  source_badge?: string;
   recommendations: AIComboRecommendation[];
+  popular_alternatives?: AIComboRecommendation[];
+  notice?: string | null;
   mcp_traces: MCPTraceEntry[];
 }
 
@@ -232,4 +260,60 @@ export interface OpsOverviewResponse {
   batches: BatchSummary[];
   recent_audit_logs: AuditLog[];
   pickup_tokens: PickupToken[];
+}
+
+export interface LocalCartItem {
+  mcp_item_id: string;
+  item_name: string;
+  unit_price_inr: number;
+  dietary_tag: DietaryTag;
+  batch_id: number;
+  restaurant_id: string;
+  restaurant_name: string;
+  pooled_fee_inr: number;
+  solo_fee_inr: number;
+  quantity: number;
+}
+
+export interface RewardsToggleResponse {
+  order: PodOrder;
+  batch: BatchSummary;
+  orders: PodOrder[];
+}
+
+export interface CrateSlot {
+  slot_number: number;
+  status: "Loaded" | "Collected" | "Empty";
+  token_code?: string | null;
+  student_name?: string | null;
+  token?: PickupToken | null;
+}
+
+export interface CrateCompartment {
+  crate_type: CrateType;
+  label: string;
+  capacity: number;
+  filled: number;
+  collected: number;
+  temp_c: number;
+  slots: CrateSlot[];
+}
+
+export interface BatchCratesResponse {
+  batch_id: number;
+  crate_a: CrateCompartment;
+  crate_b: CrateCompartment;
+  tokens: PickupToken[];
+}
+
+export interface MCPStatusResponse {
+  mode: "LIVE_MCP" | "SEED_FALLBACK";
+  connected: boolean;
+  tools_discovered: number;
+  active_address: string | null;
+  cache_backend?: "redis" | "memory_fallback";
+  cooldown_seconds_remaining?: number;
+  reauth_required?: boolean;
+  live_mcp_enabled?: boolean;
+  last_error?: string | null;
 }

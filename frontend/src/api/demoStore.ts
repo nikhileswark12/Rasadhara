@@ -3,11 +3,16 @@ import type {
   AIDiscoverFilters,
   AIDiscoverResponse,
   AuditLog,
+  BatchCratesResponse,
   BatchDetail,
   BatchStatus,
   BatchSummary,
   CampusPod,
+  CrateCompartment,
+  CrateSlot,
+  CrateType,
   DietaryTag,
+  MCPStatusResponse,
   MCPTraceEntry,
   OpsOverviewResponse,
   PickupToken,
@@ -16,6 +21,7 @@ import type {
   PodOrder,
   RestaurantMenuItem,
   RestaurantMenuResponse,
+  RewardsToggleResponse,
 } from "./types";
 
 interface DemoRestaurant {
@@ -155,7 +161,7 @@ const DEMO_RESTAURANTS: DemoRestaurant[] = [
     distance_km: 11.4,
     rating: 4.7,
     prep_mins: 16,
-    cuisine_tags: ["High-Protein", "Bowls", "Salads", "Healthy"],
+    cuisine_tags: ["High-Protein", "Bowls", "Salads", "Healthy", "Cold Coffee", "Cafe", "Beverages"],
     dietary_tags: ["NON_VEG", "PURE_VEG"],
     menu: [
       {
@@ -184,6 +190,33 @@ const DEMO_RESTAURANTS: DemoRestaurant[] = [
         protein_g: 34,
         calories: 465,
         keywords: ["protein", "high-protein", "paneer", "bowl", "veg", "healthy"],
+      },
+      {
+        mcp_item_id: "CF-COLD-COF-04",
+        item_name: "Hazelnut Cold Coffee (300ml Chilled)",
+        unit_price_inr: 129,
+        dietary_tag: "PURE_VEG",
+        protein_g: 8,
+        calories: 210,
+        keywords: ["cold coffee", "coffee", "cold", "hazelnut", "cafe", "beverage", "drink", "late night", "veg"],
+      },
+      {
+        mcp_item_id: "CF-ICE-LAT-05",
+        item_name: "Classic Iced Latte (Zero Added Sugar)",
+        unit_price_inr: 119,
+        dietary_tag: "PURE_VEG",
+        protein_g: 7,
+        calories: 145,
+        keywords: ["cold coffee", "iced latte", "coffee", "latte", "iced", "cold", "cafe", "beverage", "veg"],
+      },
+      {
+        mcp_item_id: "CF-BRW-SHK-06",
+        item_name: "Chocolate Brownie Thick Shake (320ml)",
+        unit_price_inr: 139,
+        dietary_tag: "PURE_VEG",
+        protein_g: 9,
+        calories: 360,
+        keywords: ["chocolate", "brownie", "shake", "milkshake", "thick shake", "dessert", "cafe", "beverage", "veg"],
       },
     ],
   },
@@ -288,10 +321,15 @@ function futureIso(mins: number): string {
   return new Date(Date.now() + mins * 60_000).toISOString();
 }
 
+function crateTypeForTag(tag: DietaryTag): CrateType {
+  if (tag === "PURE_VEG" || tag === "JAIN") return "PURE_VEG_JAIN";
+  return "NON_VEG_HALAL";
+}
+
 function crateForTag(tag: DietaryTag): string {
   if (tag === "PURE_VEG" || tag === "JAIN") return "Crate A • Pure Veg & Jain Segregated";
   if (tag === "HALAL") return "Crate B • Non-Veg (Halal) Segregated";
-  if (tag === "NORTH_EAST") return "Crate C • North-East Thermal Insulated";
+  if (tag === "NORTH_EAST") return "Crate B • Non-Veg & North-East Segregated";
   return "Crate B • Non-Veg Segregated";
 }
 
@@ -332,6 +370,7 @@ function makeInitialState() {
       next_tier_fee_inr: 15,
       savings_vs_solo_inr: 85 - pooled,
       status,
+      rider_stage: status === "DISPATCHED" ? 2 : 0,
       merged_into_batch_id: null,
       fallback_note: null,
       mcp_cart_ref: `SWG-MCP-${pod.code.slice(0, 3)}-${rest.restaurant_id.slice(-2)}`,
@@ -352,6 +391,26 @@ function makeInitialState() {
   const orders: PodOrder[] = [];
   let nextOrderId = 1;
   let nextTokenId = 1;
+  const usedSlots = new Map<string, Set<number>>();
+
+  const allocSlot = (batchId: number, ctype: CrateType, preferred?: number): number => {
+    const key = `${batchId}:${ctype}`;
+    if (!usedSlots.has(key)) {
+      usedSlots.set(
+        key,
+        new Set(batchId === 1 && ctype === "NON_VEG_HALAL" ? [4] : [])
+      );
+    }
+    const taken = usedSlots.get(key)!;
+    if (preferred !== undefined) {
+      taken.add(preferred);
+      return preferred;
+    }
+    let s = 1;
+    while (taken.has(s)) s++;
+    taken.add(s);
+    return s;
+  };
 
   const pushOrder = (
     batchId: number,
@@ -365,6 +424,8 @@ function makeInitialState() {
     const batch = batches.find((b) => b.id === batchId)!;
     const oid = nextOrderId++;
     const tid = nextTokenId++;
+    const ctype = crateTypeForTag(item.dietary_tag);
+    const slotNum = allocSlot(batchId, ctype, tokenCode === "#PU-TAG-08" ? 4 : undefined);
     const token: PickupToken = {
       id: tid,
       batch_id: batchId,
@@ -373,6 +434,9 @@ function makeInitialState() {
       qr_hash: `demo-qr-${batchId}-${tid}-${tokenCode.replace("#", "")}`,
       handover_pin: pin,
       crate_label: crateForTag(item.dietary_tag),
+      crate_type: ctype,
+      slot_number: slotNum,
+      status: "LOADED",
       collected_at: null,
       student_name: studentName,
       bhawan_room: room,
@@ -384,6 +448,7 @@ function makeInitialState() {
       bhawan_room: room,
       food_subtotal_inr: item.unit_price_inr,
       delivery_share_inr: batch.pooled_fee_inr,
+      student_rewards_applied: false,
       total_payable_inr: item.unit_price_inr + batch.pooled_fee_inr,
       solo_fee_inr: 85,
       savings_inr: 85 - batch.pooled_fee_inr,
@@ -484,14 +549,15 @@ function makeInitialState() {
   };
 }
 
-const state = makeInitialState();
+let state = makeInitialState();
 
 function recomputeOrderShares(batch: BatchSummary) {
   for (const order of state.orders) {
     if (order.batch_id === batch.id) {
-      order.delivery_share_inr = batch.pooled_fee_inr;
-      order.total_payable_inr = order.food_subtotal_inr + batch.pooled_fee_inr;
-      order.savings_inr = Math.max(0, batch.solo_fee_inr - batch.pooled_fee_inr);
+      const fee = order.student_rewards_applied ? 0 : batch.pooled_fee_inr;
+      order.delivery_share_inr = fee;
+      order.total_payable_inr = order.food_subtotal_inr + fee;
+      order.savings_inr = Math.max(0, batch.solo_fee_inr - fee);
     }
   }
 }
@@ -536,7 +602,16 @@ export const demoApi = {
     const rest =
       DEMO_RESTAURANTS.find((r) => r.restaurant_id === restaurantId) || DEMO_RESTAURANTS[0];
     return {
-      restaurant: { ...rest },
+      restaurant: {
+        ...rest,
+        is_live_mcp: false,
+        categories: [
+          {
+            title: "Campus Pooled Menu",
+            items: rest.menu.map((it) => ({ ...it, in_stock: true })),
+          },
+        ],
+      },
       mcp_trace: {
         layer: "SWIGGY_MCP",
         provider: "VadodaraSeedProvider (Demo Mode)",
@@ -592,6 +667,15 @@ export const demoApi = {
     const pin = String(1000 + ((oid * 7919) % 9000));
     const subtotal = menuItem.unit_price_inr * (reqItem.quantity || 1);
 
+    const ctype = crateTypeForTag(menuItem.dietary_tag);
+    const takenSlots = new Set(
+      state.orders
+        .filter((o) => o.batch_id === batch.id && o.pickup_token?.crate_type === ctype)
+        .map((o) => o.pickup_token?.slot_number || 0)
+    );
+    let nextSlot = 1;
+    while (takenSlots.has(nextSlot)) nextSlot++;
+
     const token: PickupToken = {
       id: tid,
       batch_id: batch.id,
@@ -600,6 +684,9 @@ export const demoApi = {
       qr_hash: `demo-qr-${batch.id}-${oid}`,
       handover_pin: pin,
       crate_label: crateForTag(menuItem.dietary_tag),
+      crate_type: ctype,
+      slot_number: nextSlot,
+      status: "LOADED",
       collected_at: null,
       student_name: payload.student_name,
       bhawan_room: payload.bhawan_room,
@@ -612,6 +699,7 @@ export const demoApi = {
       bhawan_room: payload.bhawan_room,
       food_subtotal_inr: subtotal,
       delivery_share_inr: batch.pooled_fee_inr,
+      student_rewards_applied: false,
       total_payable_inr: subtotal + batch.pooled_fee_inr,
       solo_fee_inr: batch.solo_fee_inr,
       savings_inr: batch.solo_fee_inr - batch.pooled_fee_inr,
@@ -814,87 +902,202 @@ export const demoApi = {
     const budgetMatch = text.match(/(?:under|below|max|₹|rs\.?)\s*(\d{2,4})/);
     const maxBudget =
       payload.max_budget_per_person_inr ?? (budgetMatch ? Number(budgetMatch[1]) : 180);
-    const groupMatch = text.match(/(\d{1,2})\s*(?:roommates?|friends?|people|students?)/);
-    const groupSize = groupMatch ? Math.max(1, Number(groupMatch[1])) : 3;
+    const groupMatch =
+      text.match(/(\d{1,2})\s*(?:roommates?|friends?|people|students?)/) ||
+      text.match(/\bfor\s+(\d{1,2})\b/);
+    const groupSize = groupMatch ? Math.max(1, Number(groupMatch[1])) : 1;
+
+    const fillerWords = new Set([
+      "find",
+      "search",
+      "show",
+      "get",
+      "give",
+      "me",
+      "some",
+      "good",
+      "best",
+      "craving",
+      "want",
+      "looking",
+      "please",
+      "options",
+      "combos",
+      "combo",
+      "for",
+      "with",
+      "in",
+      "near",
+      "at",
+      "the",
+      "a",
+      "an",
+    ]);
+    const cleanedSearch = text
+      .replace(/(?:under|below|max|within)\s*(?:₹|rs\.?|inr)?\s*\d{2,4}\b/g, " ")
+      .replace(/(?:₹|rs\.?|inr)\s*\d{2,4}\b/g, " ")
+      .replace(/\b\d{2,4}\s*(?:rs|inr|rupees|each|per\s*person)\b/g, " ")
+      .replace(/\b(?:for\s+)?\d{1,2}\s*(?:roommates?|friends?|people|persons?|students?|guys|girls)\b/g, " ")
+      .replace(/\bfor\s+\d{1,2}\b/g, " ")
+      .replace(/\b(?:pure[\s-]+veg|veg\s+only|non[\s-]+veg|vegetarian|no\s+onion|no\s+garlic|north[\s-]+east|northeast|sattvik|jain|halal|veg)\b/g, " ")
+      .split(/[^a-z0-9-]+/)
+      .filter((t) => t && !fillerWords.has(t))
+      .join(" ")
+      .trim();
+
+    const presetKws = [
+      "biryani",
+      "protein",
+      "high-protein",
+      "bowl",
+      "bowls",
+      "jain",
+      "thali",
+      "momo",
+      "momos",
+      "thukpa",
+      "pizza",
+      "pasta",
+      "cold coffee",
+      "coffee",
+      "latte",
+      "shake",
+    ].filter((k) => text.includes(k));
+    if (cleanedSearch && !presetKws.includes(cleanedSearch)) {
+      presetKws.push(cleanedSearch);
+    }
 
     const filters: AIDiscoverFilters = {
+      search_query: cleanedSearch,
       dietary_tags: Array.from(new Set(tags)),
       max_budget_per_person_inr: maxBudget,
       group_size: groupSize,
-      cuisine_keywords: ["biryani", "protein", "bowl", "jain", "thali", "momo", "thukpa", "pizza"].filter((k) =>
-        text.includes(k)
-      ),
+      cuisine_keywords: presetKws,
       parser_mode: "DETERMINISTIC_FALLBACK",
     };
 
-    const recommendations: AIComboRecommendation[] = [];
-    for (const rest of DEMO_RESTAURANTS) {
-      const batch =
-        state.batches.find(
-          (b) =>
-            b.restaurant_id === rest.restaurant_id &&
-            (!payload.pod_code || b.pod_code === payload.pod_code) &&
-            (b.status === "OPEN" || b.status === "EXTENDED")
-        ) || state.batches.find((b) => b.restaurant_id === rest.restaurant_id);
-      const pooledFee = batch?.pooled_fee_inr ?? 20;
-      const soloFee = batch?.solo_fee_inr ?? 85;
-
-      for (const item of rest.menu) {
-        if (filters.dietary_tags.length) {
-          const matchesTag =
-            filters.dietary_tags.includes(item.dietary_tag) ||
-            (filters.dietary_tags.includes("NON_VEG") && item.dietary_tag === "HALAL");
-          if (!matchesTag) continue;
+    const scoreRelevance = (
+      itemName: string,
+      restName: string,
+      keywords: string[]
+    ): number => {
+      if (!cleanedSearch) return 1;
+      const dishBlob = `${itemName} ${keywords.join(" ")}`.toLowerCase();
+      const restBlob = restName.toLowerCase();
+      const clauses = cleanedSearch.split(/\s+\bor\b\s+|,/).map((c) => c.trim()).filter(Boolean);
+      let best = 0;
+      for (const clause of clauses) {
+        if (dishBlob.includes(clause)) {
+          best = Math.max(best, 120);
+          continue;
         }
-        const totalPerPerson = item.unit_price_inr + pooledFee;
-        const soloTotal = item.unit_price_inr + soloFee;
-        const savings = soloTotal - totalPerPerson;
-        recommendations.push({
-          restaurant_id: rest.restaurant_id,
-          restaurant_name: rest.restaurant_name,
-          restaurant_area: rest.restaurant_area,
-          distance_km: rest.distance_km,
-          batch_id: batch?.id ?? null,
-          run_slot: batch?.run_slot ?? "7:30 PM Dinner Run",
-          current_orders: batch?.current_orders ?? 12,
-          target_orders: batch?.target_orders ?? 20,
-          pooled_fee_inr: pooledFee,
-          solo_fee_inr: soloFee,
-          item: {
-            mcp_item_id: item.mcp_item_id,
-            item_name: item.item_name,
-            unit_price_inr: item.unit_price_inr,
-            dietary_tag: item.dietary_tag,
-            protein_g: item.protein_g,
-            calories: item.calories,
-          },
-          food_total_for_group_inr: item.unit_price_inr * groupSize,
-          delivery_share_per_person_inr: pooledFee,
-          total_per_person_inr: totalPerPerson,
-          solo_total_per_person_inr: soloTotal,
-          savings_per_person_inr: savings,
-          within_budget: totalPerPerson <= maxBudget,
-          batch_eligible: Boolean(batch && (batch.status === "OPEN" || batch.status === "EXTENDED")),
-          match_reason: `${item.protein_g ? `${item.protein_g}g protein • ` : ""}Saves ₹${savings}/person vs solo ₹${soloFee}`,
-        });
+        const toks = clause.split(/[^a-z0-9]+/).filter((t) => t.length >= 2 && t !== "and" && t !== "with");
+        if (!toks.length) continue;
+        const hits = toks.filter(
+          (tok) => dishBlob.includes(tok) || (tok.length > 3 && tok.endsWith("s") && dishBlob.includes(tok.slice(0, -1)))
+        ).length;
+        if (hits === toks.length) best = Math.max(best, 90 + hits * 10);
+        else if (toks.length >= 3 && hits >= toks.length - 1) best = Math.max(best, 60 + hits * 10);
       }
-    }
+      return best;
+    };
 
-    recommendations.sort(
+    const buildCards = (requireRelevance: boolean): Array<{ score: number; rec: AIComboRecommendation }> => {
+      const list: Array<{ score: number; rec: AIComboRecommendation }> = [];
+      for (const rest of DEMO_RESTAURANTS) {
+        const batch =
+          state.batches.find(
+            (b) =>
+              b.restaurant_id === rest.restaurant_id &&
+              (!payload.pod_code || b.pod_code === payload.pod_code) &&
+              (b.status === "OPEN" || b.status === "EXTENDED")
+          ) || state.batches.find((b) => b.restaurant_id === rest.restaurant_id);
+        const pooledFee = batch?.pooled_fee_inr ?? 20;
+        const soloFee = batch?.solo_fee_inr ?? 85;
+
+        for (const item of rest.menu) {
+          if (filters.dietary_tags.length) {
+            const matchesTag =
+              filters.dietary_tags.includes(item.dietary_tag) ||
+              (filters.dietary_tags.includes("NON_VEG") && item.dietary_tag === "HALAL");
+            if (!matchesTag) continue;
+          }
+          const score = scoreRelevance(item.item_name, rest.restaurant_name, item.keywords);
+          if (requireRelevance && cleanedSearch && score <= 0) continue;
+
+          const totalPerPerson = item.unit_price_inr + pooledFee;
+          const soloTotal = item.unit_price_inr + soloFee;
+          const savings = soloTotal - totalPerPerson;
+          list.push({
+            score,
+            rec: {
+              restaurant_id: rest.restaurant_id,
+              restaurant_name: rest.restaurant_name,
+              restaurant_area: rest.restaurant_area,
+              distance_km: rest.distance_km,
+              batch_id: batch?.id ?? null,
+              run_slot: batch?.run_slot ?? "7:30 PM Dinner Run",
+              is_live_mcp: false,
+              current_orders: batch?.current_orders ?? 12,
+              target_orders: batch?.target_orders ?? 20,
+              pooled_fee_inr: pooledFee,
+              solo_fee_inr: soloFee,
+              item: {
+                mcp_item_id: item.mcp_item_id,
+                item_name: item.item_name,
+                unit_price_inr: item.unit_price_inr,
+                dietary_tag: item.dietary_tag,
+                protein_g: item.protein_g,
+                calories: item.calories,
+              },
+              food_total_for_group_inr: item.unit_price_inr * groupSize,
+              delivery_share_per_person_inr: pooledFee,
+              total_per_person_inr: totalPerPerson,
+              solo_total_per_person_inr: soloTotal,
+              savings_per_person_inr: savings,
+              within_budget: totalPerPerson <= maxBudget,
+              over_budget_by_inr: Math.max(0, totalPerPerson - maxBudget),
+              batch_eligible: Boolean(batch && (batch.status === "OPEN" || batch.status === "EXTENDED")),
+              match_reason: `${item.protein_g ? `${item.protein_g}g protein • ` : ""}Saves ₹${savings}/person vs solo ₹${soloFee}`,
+            },
+          });
+        }
+      }
+      return list;
+    };
+
+    const scored = buildCards(true);
+    scored.sort(
       (a, b) =>
-        Number(a.within_budget === false) - Number(b.within_budget === false) ||
-        a.total_per_person_inr - b.total_per_person_inr
+        b.score - a.score ||
+        Number(a.rec.within_budget === false) - Number(b.rec.within_budget === false) ||
+        a.rec.total_per_person_inr - b.rec.total_per_person_inr
     );
+    const recommendations = scored.map((s) => s.rec);
+
+    let notice: string | null = null;
+    let popularAlternatives: AIComboRecommendation[] = [];
+    if (!recommendations.length && cleanedSearch) {
+      notice = `No exact match for '${cleanedSearch}' in active seeded batches — showing popular campus combos below`;
+      popularAlternatives = buildCards(false)
+        .sort(
+          (a, b) =>
+            Number(a.rec.within_budget === false) - Number(b.rec.within_budget === false) ||
+            a.rec.total_per_person_inr - b.rec.total_per_person_inr
+        )
+        .slice(0, 3)
+        .map((s) => s.rec);
+    }
 
     const mcpTraces: MCPTraceEntry[] = [
       {
         layer: "SWIGGY_MCP",
         provider: "VadodaraSeedProvider (Demo Mode)",
         tool: "swiggy_mcp.discover_restaurants",
-        status: "OK_DEMO_CATALOG",
+        status: recommendations.length ? "OK_DEMO_CATALOG" : "OK_DEMO_CATALOG_NO_MATCH",
         latency_ms: 14,
-        request: { area: "Parul University, Waghodia", max_budget_inr: maxBudget },
-        response_preview: { matched_count: DEMO_RESTAURANTS.length },
+        request: { area: "Parul University, Waghodia", search_query: cleanedSearch, max_budget_inr: maxBudget },
+        response_preview: { matched_count: recommendations.length },
         timestamp: nowIso(),
       },
       {
@@ -903,7 +1106,7 @@ export const demoApi = {
         tool: "rasadhara.python_split_and_eligibility",
         status: "OK",
         latency_ms: 4,
-        request: { group_size: groupSize, max_budget_per_person_inr: maxBudget },
+        request: { search_query: cleanedSearch, group_size: groupSize, max_budget_per_person_inr: maxBudget },
         response_preview: {
           evaluated_items: recommendations.length,
           within_budget_count: recommendations.filter((r) => r.within_budget).length,
@@ -913,7 +1116,14 @@ export const demoApi = {
       },
     ];
 
-    return { filters, recommendations: recommendations.slice(0, 9), mcp_traces: mcpTraces };
+    return {
+      filters,
+      source_badge: "SEED_FALLBACK + PYTHON_SPLIT",
+      recommendations: recommendations.slice(0, 9),
+      popular_alternatives: popularAlternatives,
+      notice,
+      mcp_traces: mcpTraces,
+    };
   },
 
   getPickupTracking: (batchId: number): PickupTrackingResponse => {
@@ -924,7 +1134,7 @@ export const demoApi = {
       .map((o) => o.pickup_token)
       .filter((t): t is PickupToken => Boolean(t));
 
-    const stageIdx =
+    const statusStage =
       batch.status === "LOCKED" || batch.status === "PREPARING"
         ? 1
         : batch.status === "DISPATCHED"
@@ -932,6 +1142,7 @@ export const demoApi = {
           : batch.status === "AT_POD" || batch.status === "COMPLETED"
             ? 3
             : 0;
+    const stageIdx = Math.max(batch.rider_stage ?? 0, statusStage);
 
     return {
       batch: { ...batch },
@@ -1015,9 +1226,10 @@ export const demoApi = {
       };
     }
 
-    const already = Boolean(tok.collected_at);
+    const already = Boolean(tok.collected_at) || tok.status === "COLLECTED";
     if (!already) {
       tok.collected_at = nowIso();
+      tok.status = "COLLECTED";
       addAudit(
         tok.batch_id,
         "RASADHARA_ENGINE",
@@ -1072,6 +1284,10 @@ export const demoApi = {
     if (!batch) throw new Error(`Batch ${batchId} not found`);
     const prev = batch.status;
     batch.status = status;
+    if (status === "OPEN" || status === "EXTENDED" || status === "LOCKED") batch.rider_stage = 0;
+    else if (status === "PREPARING") batch.rider_stage = 1;
+    else if (status === "DISPATCHED") batch.rider_stage = 2;
+    else if (status === "AT_POD" || status === "COMPLETED") batch.rider_stage = 3;
     batch.updated_at = nowIso();
     addAudit(
       batch.id,
@@ -1082,4 +1298,157 @@ export const demoApi = {
     );
     return { ...batch };
   },
+
+  demoAdvanceRider: (batchId: number): BatchSummary => {
+    const batch = state.batches.find((b) => b.id === batchId);
+    if (!batch) throw new Error(`Batch ${batchId} not found`);
+    const prevStage = batch.rider_stage ?? 0;
+    const nextStage = Math.min(3, prevStage + 1);
+    batch.rider_stage = nextStage;
+    const stageStatusMap: Record<number, BatchStatus> = {
+      0: "LOCKED",
+      1: "PREPARING",
+      2: "DISPATCHED",
+      3: "AT_POD",
+    };
+    batch.status = stageStatusMap[nextStage];
+    batch.updated_at = nowIso();
+    addAudit(
+      batch.id,
+      "RASADHARA_ENGINE",
+      "rasadhara.demo_advance_rider",
+      `Corridor shuttle advanced for Batch #${batch.id}: stage ${prevStage} → ${nextStage}.`,
+      { previous_stage: prevStage, rider_stage: nextStage, status: batch.status }
+    );
+    return { ...batch };
+  },
+
+  toggleOrderRewards: (orderId: number, applied: boolean): RewardsToggleResponse => {
+    const order = state.orders.find((o) => o.id === orderId);
+    if (!order) throw new Error(`Order ${orderId} not found`);
+    const batch = state.batches.find((b) => b.id === order.batch_id)!;
+    order.student_rewards_applied = applied;
+    order.delivery_share_inr = applied ? 0 : batch.pooled_fee_inr;
+    order.total_payable_inr = order.food_subtotal_inr + order.delivery_share_inr;
+    order.savings_inr = Math.max(0, batch.solo_fee_inr - order.delivery_share_inr);
+    addAudit(
+      batch.id,
+      "RASADHARA_ENGINE",
+      "rasadhara.student_rewards_toggled",
+      `Swiggy Student Rewards ${applied ? "applied (₹0 delivery fee)" : `removed (₹${batch.pooled_fee_inr})`} for ${order.student_name}.`,
+      { order_id: order.id, student_rewards_applied: applied }
+    );
+    const batchOrders = state.orders.filter((o) => o.batch_id === batch.id).map((o) => ({ ...o }));
+    return {
+      order: { ...order },
+      batch: { ...batch },
+      orders: batchOrders,
+    };
+  },
+
+  getBatchCrates: (batchId: number): BatchCratesResponse => {
+    const tokens = state.orders
+      .filter((o) => o.batch_id === batchId)
+      .map((o) => o.pickup_token)
+      .filter((t): t is PickupToken => Boolean(t));
+
+    const buildCompartment = (
+      crateType: CrateType,
+      label: string,
+      baseCapacity: number,
+      tempC: number,
+      crateTokens: PickupToken[]
+    ): CrateCompartment => {
+      const maxSlot = crateTokens.reduce((acc, t) => Math.max(acc, t.slot_number || 0), 0);
+      const capacity = Math.max(baseCapacity, maxSlot, crateTokens.length);
+      const slots: CrateSlot[] = Array.from({ length: capacity }, (_, i) => ({
+        slot_number: i + 1,
+        status: "Empty",
+      }));
+      for (const tok of crateTokens) {
+        let idx = Math.max(0, Math.min(capacity - 1, (tok.slot_number || 1) - 1));
+        if (slots[idx].status !== "Empty") {
+          const free = slots.findIndex((s) => s.status === "Empty");
+          if (free >= 0) idx = free;
+        }
+        const collected = Boolean(tok.collected_at) || tok.status === "COLLECTED";
+        slots[idx] = {
+          slot_number: idx + 1,
+          status: collected ? "Collected" : "Loaded",
+          token_code: tok.token_code,
+          student_name: tok.student_name ?? null,
+          token: { ...tok },
+        };
+      }
+      return {
+        crate_type: crateType,
+        label,
+        capacity,
+        filled: slots.filter((s) => s.status !== "Empty").length,
+        collected: slots.filter((s) => s.status === "Collected").length,
+        temp_c: tempC,
+        slots,
+      };
+    };
+
+    const crateATokens = tokens.filter((t) => t.crate_type === "PURE_VEG_JAIN");
+    const crateBTokens = tokens.filter((t) => t.crate_type !== "PURE_VEG_JAIN");
+    return {
+      batch_id: batchId,
+      crate_a: buildCompartment("PURE_VEG_JAIN", "Crate A — Pure Veg & Jain Only", 14, 66, crateATokens),
+      crate_b: buildCompartment("NON_VEG_HALAL", "Crate B — Non-Veg & Halal Segregated", 10, 64, crateBTokens),
+      tokens: tokens.map((t) => ({ ...t })),
+    };
+  },
+
+  demoFillBatchTo20: (batchId: number): BatchSummary => {
+    const batch = state.batches.find((b) => b.id === batchId);
+    if (!batch) throw new Error(`Batch ${batchId} not found`);
+    if (batch.status !== "OPEN" && batch.status !== "EXTENDED") {
+      batch.status = "OPEN";
+    }
+    while (batch.current_orders < 20) {
+      demoApi.simulateNeighborOrder(batchId);
+    }
+    const updated = state.batches.find((b) => b.id === batchId)!;
+    return { ...updated };
+  },
+
+  demoTriggerUnderfill: (batchId: number): BatchSummary => {
+    const batch = state.batches.find((b) => b.id === batchId);
+    if (!batch) throw new Error(`Batch ${batchId} not found`);
+    batch.current_orders = 9;
+    batch.pooled_fee_inr = 20;
+    batch.savings_vs_solo_inr = batch.solo_fee_inr - 20;
+    batch.next_tier_orders = 20;
+    batch.status = "OPEN";
+    batch.rider_stage = 0;
+    batch.fallback_note = null;
+    batch.updated_at = nowIso();
+    recomputeOrderShares(batch);
+    addAudit(
+      batch.id,
+      "RASADHARA_ENGINE",
+      "rasadhara.demo_underfill_triggered",
+      `Demo trigger set Batch #${batch.id} to 9/12 min orders for fallback simulation.`,
+      { current_orders: 9, min_orders: batch.min_orders }
+    );
+    return { ...batch };
+  },
+
+  demoResetState: (): { reset: boolean } => {
+    state = makeInitialState();
+    return { reset: true };
+  },
+
+  getMcpStatus: (): MCPStatusResponse => ({
+    mode: "SEED_FALLBACK",
+    connected: false,
+    tools_discovered: 0,
+    active_address: null,
+    cache_backend: "memory_fallback",
+    cooldown_seconds_remaining: 0,
+    reauth_required: false,
+    live_mcp_enabled: false,
+  }),
 };

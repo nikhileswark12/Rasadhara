@@ -1,8 +1,9 @@
 from pydantic import BaseModel
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.cache import cache_service
 from app.core.database import get_db
 from app.core.ws_manager import ws_manager
 from app.models.domain import (
@@ -14,8 +15,15 @@ from app.models.domain import (
     PickupToken,
     PodOrder,
 )
-from app.modules.batch_engine.service import list_batches, serialize_batch
-from app.schemas.common import AuditLogOut, BatchSummaryOut, OpsOverviewOut, PickupTokenOut
+from app.modules.batch_engine.service import (
+    PODS_CACHE_KEY,
+    invalidate_batch_caches,
+    list_batches,
+    serialize_batch,
+    serialize_pickup_token,
+)
+from app.schemas.common import AuditLogOut, BatchSummaryOut, OpsOverviewOut
+from app.seed import seed_database
 
 router = APIRouter(tags=["ops"])
 
@@ -65,18 +73,7 @@ async def get_ops_overview(db: AsyncSession = Depends(get_db)) -> OpsOverviewOut
     ).all()
 
     pickup_tokens = [
-        PickupTokenOut(
-            id=t.id,
-            batch_id=t.batch_id,
-            pod_order_id=t.pod_order_id,
-            token_code=t.token_code,
-            qr_hash=t.qr_hash,
-            handover_pin=t.handover_pin,
-            crate_label=t.crate_label,
-            collected_at=t.collected_at,
-            student_name=o.student_name,
-            bhawan_room=o.bhawan_room,
-        )
+        serialize_pickup_token(t, student_name=o.student_name, bhawan_room=o.bhawan_room)
         for t, o in tokens_rows
     ]
 
@@ -114,6 +111,14 @@ async def advance_batch_status(
     pod = (await db.execute(select(CampusPod).where(CampusPod.id == batch.pod_id))).scalar_one()
     prev = batch.status
     batch.status = payload.status
+    if payload.status in (BatchStatus.OPEN, BatchStatus.EXTENDED, BatchStatus.LOCKED):
+        batch.rider_stage = 0
+    elif payload.status == BatchStatus.PREPARING:
+        batch.rider_stage = 1
+    elif payload.status == BatchStatus.DISPATCHED:
+        batch.rider_stage = 2
+    elif payload.status in (BatchStatus.AT_POD, BatchStatus.COMPLETED):
+        batch.rider_stage = 3
 
     db.add(
         BatchAuditLog(
@@ -126,6 +131,7 @@ async def advance_batch_status(
     )
     await db.commit()
     await db.refresh(batch)
+    await invalidate_batch_caches()
 
     summary = serialize_batch(batch, pod)
     await ws_manager.broadcast_batch_update(
@@ -137,3 +143,202 @@ async def advance_batch_status(
         },
     )
     return summary
+
+
+@router.post("/api/demo/fill-batch/{batch_id}", response_model=BatchSummaryOut)
+@router.post("/api/ops/demo/batch/{batch_id}/fill20", response_model=BatchSummaryOut)
+async def demo_fill_batch_to_20(batch_id: int, db: AsyncSession = Depends(get_db)) -> BatchSummaryOut:
+    batch = (
+        await db.execute(
+            select(CityRunBatch)
+            .where(CityRunBatch.id == batch_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one_or_none()
+    if batch is None:
+        raise HTTPException(status_code=404, detail=f"Batch {batch_id} not found")
+
+    pod = (await db.execute(select(CampusPod).where(CampusPod.id == batch.pod_id))).scalar_one()
+    if batch.status not in (BatchStatus.OPEN, BatchStatus.EXTENDED):
+        batch.status = BatchStatus.OPEN
+
+    prev_orders = batch.current_orders
+    if batch.current_orders < 20:
+        batch.current_orders = 20
+    batch.pooled_fee_inr = 15
+
+    existing_orders = (
+        await db.execute(select(PodOrder).where(PodOrder.batch_id == batch.id))
+    ).scalars().all()
+    for o in existing_orders:
+        if not o.student_rewards_applied:
+            o.delivery_share_inr = 15
+
+    db.add(
+        BatchAuditLog(
+            batch_id=batch.id,
+            layer=AuditLayer.RASADHARA_ENGINE,
+            action="rasadhara.demo_fill_batch_20",
+            summary=(
+                f"Demo Fill 20/20: Batch #{batch.id} ({batch.restaurant_name}) advanced "
+                f"{prev_orders} → {batch.current_orders} orders and unlocked ₹15 pooled delivery fee."
+            ),
+            payload_json={
+                "previous_orders": prev_orders,
+                "current_orders": batch.current_orders,
+                "pooled_fee_inr": batch.pooled_fee_inr,
+            },
+        )
+    )
+    await db.commit()
+    await db.refresh(batch)
+    await invalidate_batch_caches()
+
+    summary = serialize_batch(batch, pod)
+    await ws_manager.broadcast_batch_update(
+        batch.id,
+        {
+            "event": "DEMO_FILL_20",
+            "message": f"Batch #{batch.id} hit {batch.current_orders}/20 orders — ₹15 delivery unlocked!",
+            "batch": summary.model_dump(mode="json"),
+        },
+    )
+    return summary
+
+
+@router.post("/api/demo/underfill-batch/{batch_id}", response_model=BatchSummaryOut)
+@router.post("/api/ops/demo/batch/{batch_id}/underfill", response_model=BatchSummaryOut)
+async def demo_trigger_underfill(batch_id: int, db: AsyncSession = Depends(get_db)) -> BatchSummaryOut:
+    batch = (
+        await db.execute(
+            select(CityRunBatch)
+            .where(CityRunBatch.id == batch_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one_or_none()
+    if batch is None:
+        raise HTTPException(status_code=404, detail=f"Batch {batch_id} not found")
+
+    pod = (await db.execute(select(CampusPod).where(CampusPod.id == batch.pod_id))).scalar_one()
+    batch.current_orders = 9
+    batch.pooled_fee_inr = 20
+    batch.status = BatchStatus.OPEN
+    batch.rider_stage = 0
+    batch.fallback_note = None
+    existing_orders = (await db.execute(select(PodOrder).where(PodOrder.batch_id == batch.id))).scalars().all()
+    for o in existing_orders:
+        if not o.student_rewards_applied:
+            o.delivery_share_inr = 20
+    db.add(
+        BatchAuditLog(
+            batch_id=batch.id,
+            layer=AuditLayer.RASADHARA_ENGINE,
+            action="rasadhara.demo_underfill_triggered",
+            summary=f"Demo trigger set Batch #{batch.id} to 9/12 min orders for fallback simulation.",
+            payload_json={"current_orders": 9, "min_orders": batch.min_orders},
+        )
+    )
+    await db.commit()
+    await db.refresh(batch)
+    await invalidate_batch_caches()
+
+    summary = serialize_batch(batch, pod)
+    await ws_manager.broadcast_batch_update(
+        batch.id,
+        {
+            "event": "DEMO_UNDERFILL",
+            "message": f"Batch #{batch.id} set to 9/12 min orders",
+            "batch": summary.model_dump(mode="json"),
+        },
+    )
+    return summary
+
+
+@router.post("/api/demo/advance-rider/{batch_id}", response_model=BatchSummaryOut)
+async def demo_advance_rider_stage(batch_id: int, db: AsyncSession = Depends(get_db)) -> BatchSummaryOut:
+    batch = (
+        await db.execute(
+            select(CityRunBatch)
+            .where(CityRunBatch.id == batch_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one_or_none()
+    if batch is None:
+        raise HTTPException(status_code=404, detail=f"Batch {batch_id} not found")
+
+    pod = (await db.execute(select(CampusPod).where(CampusPod.id == batch.pod_id))).scalar_one()
+    prev_stage = int(batch.rider_stage or 0)
+    next_stage = min(3, prev_stage + 1)
+    batch.rider_stage = next_stage
+
+    stage_status_map = {
+        0: BatchStatus.LOCKED,
+        1: BatchStatus.PREPARING,
+        2: BatchStatus.DISPATCHED,
+        3: BatchStatus.AT_POD,
+    }
+    stage_labels = {
+        0: "BATCH_LOCKED",
+        1: "CRATE_PACKED",
+        2: "EN_ROUTE",
+        3: "ARRIVED_POD",
+    }
+    batch.status = stage_status_map[next_stage]
+
+    db.add(
+        BatchAuditLog(
+            batch_id=batch.id,
+            layer=AuditLayer.RASADHARA_ENGINE,
+            action="rasadhara.demo_advance_rider",
+            summary=f"Corridor shuttle advanced for Batch #{batch.id}: stage {prev_stage} → {next_stage} ({stage_labels[next_stage]}).",
+            payload_json={
+                "previous_stage": prev_stage,
+                "rider_stage": next_stage,
+                "stage_label": stage_labels[next_stage],
+                "status": batch.status.value,
+            },
+        )
+    )
+    await db.commit()
+    await db.refresh(batch)
+    await invalidate_batch_caches()
+
+    summary = serialize_batch(batch, pod)
+    await ws_manager.broadcast_batch_update(
+        batch.id,
+        {
+            "event": "RIDER_STAGE_UPDATED",
+            "rider_stage": next_stage,
+            "stage_label": stage_labels[next_stage],
+            "message": f"Batch #{batch.id} corridor stage → {stage_labels[next_stage]}",
+            "batch": summary.model_dump(mode="json"),
+        },
+    )
+    return summary
+
+
+@router.post("/api/demo/reset")
+@router.post("/api/ops/demo/reset")
+async def demo_reset_state(db: AsyncSession = Depends(get_db)) -> dict:
+    await db.execute(
+        text(
+            "TRUNCATE TABLE batch_audit_logs, pickup_tokens, order_items, pod_orders, city_run_batches, campus_pods RESTART IDENTITY CASCADE"
+        )
+    )
+    await db.commit()
+    res = await seed_database(db)
+    await invalidate_batch_caches()
+    await cache_service.delete(PODS_CACHE_KEY)
+    batches = await list_batches(db)
+    primary = next((b for b in batches if b.id == 1), batches[0] if batches else None)
+    await ws_manager.broadcast_all(
+        {
+            "event": "DEMO_RESET",
+            "message": "Parul University baseline state restored (14/20 orders, rider_stage=0, #PU-TAG-08 LOADED).",
+            "batch": primary.model_dump(mode="json") if primary else None,
+        }
+    )
+    return {"reset": True, **res}

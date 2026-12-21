@@ -4,10 +4,13 @@ from typing import Dict
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.core.cache import cache_service
 from app.core.config import get_settings
 from app.core.database import AsyncSessionLocal
 from app.modules.ai_coordinator.router import router as ai_router
 from app.modules.batch_engine.router import router as batch_router
+from app.modules.mcp_client.router import router as mcp_router
+from app.modules.mcp_client.swiggy_mcp import get_swiggy_mcp_client
 from app.modules.ops.router import router as ops_router
 from app.modules.pickup.router import router as pickup_router
 from app.modules.pod_cart.router import router as pod_cart_router
@@ -18,13 +21,18 @@ settings = get_settings()
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    await cache_service.connect()
     async with AsyncSessionLocal() as session:
         try:
             await seed_database(session)
         except Exception:
             # Allow app import/tests when migrations haven't run yet
             await session.rollback()
-    yield
+    try:
+        yield
+    finally:
+        await get_swiggy_mcp_client().close_session()
+        await cache_service.close()
 
 
 app = FastAPI(
@@ -47,6 +55,7 @@ app.include_router(pod_cart_router)
 app.include_router(pickup_router)
 app.include_router(ai_router)
 app.include_router(ops_router)
+app.include_router(mcp_router)
 
 
 @app.get("/health")

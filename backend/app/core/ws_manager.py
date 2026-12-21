@@ -32,5 +32,9 @@ class BatchWebSocketManager:
         for ws in dead:
             self.disconnect(batch_id, ws)
 
+    async def broadcast_all(self, payload: Dict[str, Any]) -> None:
+        for batch_id in list(self._connections.keys()):
+            await self.broadcast_batch_update(batch_id, payload)
+
 
 ws_manager = BatchWebSocketManager()
