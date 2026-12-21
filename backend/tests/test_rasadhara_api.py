@@ -6,8 +6,25 @@ from sqlalchemy import text
 
 from app.core.database import AsyncSessionLocal
 from app.main import app
+import app.modules.mcp_client.swiggy_mcp as swiggy_mod
+import app.modules.mcp_client.provider as provider_mod
+from app.core.cache import cache_service
 from app.modules.mcp_client.provider import LiveSwiggyMCPProvider
+from app.modules.mcp_client.swiggy_mcp import SwiggyFoodMCPClient
 from app.seed import seed_database
+
+
+@pytest.fixture(autouse=True)
+def _isolate_live_token_during_tests(tmp_path, monkeypatch):
+    """Prevent pytest runs from consuming live Swiggy MCP rate limits or altering user tokens."""
+    provider_mod._live_provider_cache.clear()
+    cache_service._memory.clear()
+    isolated = SwiggyFoodMCPClient(token_path=tmp_path / "test_rasadhara_token.json")
+    monkeypatch.setattr(swiggy_mod, "_swiggy_mcp_client", isolated)
+    yield
+    provider_mod._live_provider_cache.clear()
+    cache_service._memory.clear()
+    monkeypatch.setattr(swiggy_mod, "_swiggy_mcp_client", None)
 
 
 async def _reset_seed():
@@ -47,9 +64,14 @@ async def test_health_and_seeded_batches():
 
 
 @pytest.mark.asyncio
-async def test_live_mcp_handshake_probe_and_fallback():
-    """Verify LiveSwiggyMCPProvider hits SWIGGY_MCP_URL and safely falls back on HTTP 401 without credentials."""
-    provider = LiveSwiggyMCPProvider(mcp_url="https://mcp.swiggy.com/food", mcp_token="")
+async def test_live_mcp_handshake_probe_and_fallback(tmp_path):
+    """Verify LiveSwiggyMCPProvider safely falls back on HTTP 401 without credentials."""
+    empty_client = SwiggyFoodMCPClient(token_path=tmp_path / "empty.json")
+    provider = LiveSwiggyMCPProvider(
+        mcp_url="https://mcp.swiggy.com/food",
+        mcp_token="",
+        mcp_client=empty_client,
+    )
     restaurants, disc_trace = await provider.discover_restaurants(area="Parul University, Waghodia")
     assert len(restaurants) == 5
     assert disc_trace.layer == "SWIGGY_MCP"

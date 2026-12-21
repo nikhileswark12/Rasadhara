@@ -8,7 +8,7 @@ from sqlalchemy.orm import selectinload
 from app.core.database import get_db
 from app.core.ws_manager import ws_manager
 from app.models.domain import AuditLayer, BatchAuditLog, CampusPod, CityRunBatch, PaymentStatus, PodOrder
-from app.modules.batch_engine.service import serialize_batch, serialize_order
+from app.modules.batch_engine.service import invalidate_batch_caches, serialize_batch, serialize_order
 from app.schemas.common import PodOrderOut, RewardsToggleRequest, RewardsToggleResponse
 
 router = APIRouter(tags=["pod-cart"])
@@ -57,6 +57,7 @@ async def _update_payment_status(
     )
     await db.commit()
     await db.refresh(order)
+    await invalidate_batch_caches()
 
     await ws_manager.broadcast_batch_update(
         batch.id,
@@ -134,6 +135,7 @@ async def toggle_student_rewards(
     )
     await db.commit()
     await db.refresh(order)
+    await invalidate_batch_caches()
 
     batch_orders = list(
         (

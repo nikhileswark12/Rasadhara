@@ -8,6 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.core.cache import cache_service
 from app.core.ws_manager import ws_manager
 from app.models.domain import (
     AuditLayer,
@@ -30,6 +31,7 @@ from app.schemas.common import (
     BatchCratesResponse,
     BatchDetailOut,
     BatchSummaryOut,
+    CampusPodOut,
     CrateCompartmentOut,
     CrateSlotOut,
     FallbackRequest,
@@ -168,12 +170,37 @@ def serialize_order(order: PodOrder, solo_fee_inr: int = 85) -> PodOrderOut:
     )
 
 
-async def list_pods(db: AsyncSession) -> List[CampusPod]:
+PODS_CACHE_KEY = "rasadhara:v1:pods"
+PODS_TTL_SECONDS = 600
+BATCHES_CACHE_PREFIX = "rasadhara:v1:batches:"
+BATCHES_TTL_SECONDS = 30
+
+
+async def invalidate_batch_caches() -> None:
+    await cache_service.delete_prefix(BATCHES_CACHE_PREFIX)
+
+
+async def list_pods(db: AsyncSession) -> List[CampusPodOut]:
+    cached = await cache_service.get_json(PODS_CACHE_KEY)
+    if isinstance(cached, list):
+        return [CampusPodOut.model_validate(item) for item in cached]
+
     res = await db.execute(select(CampusPod).order_by(CampusPod.id.asc()))
-    return list(res.scalars().all())
+    pods = [CampusPodOut.model_validate(p) for p in res.scalars().all()]
+    await cache_service.set_json(
+        PODS_CACHE_KEY,
+        [p.model_dump(mode="json") for p in pods],
+        PODS_TTL_SECONDS,
+    )
+    return pods
 
 
 async def list_batches(db: AsyncSession, pod_code: Optional[str] = None) -> List[BatchSummaryOut]:
+    cache_key = f"{BATCHES_CACHE_PREFIX}{pod_code or 'all'}"
+    cached = await cache_service.get_json(cache_key)
+    if isinstance(cached, list):
+        return [BatchSummaryOut.model_validate(item) for item in cached]
+
     stmt = (
         select(CityRunBatch, CampusPod)
         .join(CampusPod, CityRunBatch.pod_id == CampusPod.id)
@@ -182,7 +209,13 @@ async def list_batches(db: AsyncSession, pod_code: Optional[str] = None) -> List
     if pod_code:
         stmt = stmt.where(CampusPod.code == pod_code)
     rows = (await db.execute(stmt)).all()
-    return [serialize_batch(batch, pod) for batch, pod in rows]
+    summaries = [serialize_batch(batch, pod) for batch, pod in rows]
+    await cache_service.set_json(
+        cache_key,
+        [b.model_dump(mode="json") for b in summaries],
+        BATCHES_TTL_SECONDS,
+    )
+    return summaries
 
 
 async def get_batch_detail(db: AsyncSession, batch_id: int) -> BatchDetailOut:
@@ -453,6 +486,7 @@ async def join_batch_locked(
     )
 
     await db.commit()
+    await invalidate_batch_caches()
 
     # Reload order with relationships
     loaded_order = (
@@ -669,6 +703,7 @@ async def apply_batch_fallback(
 
     await db.commit()
     await db.refresh(batch)
+    await invalidate_batch_caches()
 
     trace = MCPTraceEntry(
         layer="RASADHARA_ENGINE",

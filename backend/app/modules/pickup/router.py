@@ -18,7 +18,7 @@ from app.models.domain import (
     PodOrder,
     utcnow,
 )
-from app.modules.batch_engine.service import serialize_batch, serialize_pickup_token
+from app.modules.batch_engine.service import invalidate_batch_caches, serialize_batch, serialize_pickup_token
 from app.modules.mcp_client.provider import get_commerce_provider
 from app.schemas.common import (
     MCPTraceEntry,
@@ -178,6 +178,7 @@ async def verify_pickup_token(
         )
         await db.commit()
         await db.refresh(token)
+        await invalidate_batch_caches()
 
         batch = (await db.execute(select(CityRunBatch).where(CityRunBatch.id == token.batch_id))).scalar_one()
         pod = (await db.execute(select(CampusPod).where(CampusPod.id == batch.pod_id))).scalar_one()

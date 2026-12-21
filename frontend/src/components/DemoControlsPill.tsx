@@ -10,6 +10,7 @@ import {
   Users,
 } from "lucide-react";
 import { api } from "../api/client";
+import { SwiggyMcpBadge } from "./SwiggyMcpBadge";
 
 interface DemoControlsPillProps {
   activeBatchId: number | null;
@@ -163,6 +164,10 @@ export const DemoControlsPill: React.FC<DemoControlsPillProps> = ({
               <RotateCcw className="h-3.5 w-3.5 shrink-0 text-slate-400" />
               Reset Demo State
             </button>
+          </div>
+
+          <div className="mt-2.5 border-t border-slate-700 pt-2.5">
+            <SwiggyMcpBadge variant="dark" compact />
           </div>
         </div>
       )}

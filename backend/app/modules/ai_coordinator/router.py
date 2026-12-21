@@ -10,6 +10,7 @@ router = APIRouter(tags=["ai-coordinator"])
 
 
 @router.post("/api/ai/discover", response_model=AIDiscoverResponse)
+@router.post("/api/ai-coordinator/discover", response_model=AIDiscoverResponse)
 async def ai_discover(
     payload: AIDiscoverRequest,
     db: AsyncSession = Depends(get_db),

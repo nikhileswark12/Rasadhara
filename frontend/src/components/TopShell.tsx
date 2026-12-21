@@ -13,6 +13,7 @@ import {
 import { isDemoModeActive, subscribeDemoMode } from "../api/client";
 import type { CampusPod } from "../api/types";
 import { useTheme } from "../hooks/useTheme";
+import { SwiggyMcpBadge } from "./SwiggyMcpBadge";
 
 interface TopShellProps {
   pods: CampusPod[];
@@ -183,6 +184,7 @@ export const TopShell: React.FC<TopShellProps> = ({
           )}
 
           <div className="hidden items-center gap-2 text-[11px] font-semibold text-slate-500 dark:text-gray-400 md:flex">
+            <SwiggyMcpBadge variant="light" compact />
             <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[#282C3F] dark:bg-[#222631] dark:text-gray-200">
               Active Batch #{activeBatchId ?? 1}
             </span>

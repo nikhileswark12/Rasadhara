@@ -3,6 +3,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.cache import cache_service
 from app.core.database import get_db
 from app.core.ws_manager import ws_manager
 from app.models.domain import (
@@ -15,6 +16,8 @@ from app.models.domain import (
     PodOrder,
 )
 from app.modules.batch_engine.service import (
+    PODS_CACHE_KEY,
+    invalidate_batch_caches,
     list_batches,
     serialize_batch,
     serialize_pickup_token,
@@ -128,6 +131,7 @@ async def advance_batch_status(
     )
     await db.commit()
     await db.refresh(batch)
+    await invalidate_batch_caches()
 
     summary = serialize_batch(batch, pod)
     await ws_manager.broadcast_batch_update(
@@ -189,6 +193,7 @@ async def demo_fill_batch_to_20(batch_id: int, db: AsyncSession = Depends(get_db
     )
     await db.commit()
     await db.refresh(batch)
+    await invalidate_batch_caches()
 
     summary = serialize_batch(batch, pod)
     await ws_manager.broadcast_batch_update(
@@ -237,6 +242,7 @@ async def demo_trigger_underfill(batch_id: int, db: AsyncSession = Depends(get_d
     )
     await db.commit()
     await db.refresh(batch)
+    await invalidate_batch_caches()
 
     summary = serialize_batch(batch, pod)
     await ws_manager.broadcast_batch_update(
@@ -298,6 +304,7 @@ async def demo_advance_rider_stage(batch_id: int, db: AsyncSession = Depends(get
     )
     await db.commit()
     await db.refresh(batch)
+    await invalidate_batch_caches()
 
     summary = serialize_batch(batch, pod)
     await ws_manager.broadcast_batch_update(
@@ -323,6 +330,8 @@ async def demo_reset_state(db: AsyncSession = Depends(get_db)) -> dict:
     )
     await db.commit()
     res = await seed_database(db)
+    await invalidate_batch_caches()
+    await cache_service.delete(PODS_CACHE_KEY)
     batches = await list_batches(db)
     primary = next((b for b in batches if b.id == 1), batches[0] if batches else None)
     await ws_manager.broadcast_all(

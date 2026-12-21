@@ -12,6 +12,7 @@ import type {
   CrateSlot,
   CrateType,
   DietaryTag,
+  MCPStatusResponse,
   MCPTraceEntry,
   OpsOverviewResponse,
   PickupToken,
@@ -160,7 +161,7 @@ const DEMO_RESTAURANTS: DemoRestaurant[] = [
     distance_km: 11.4,
     rating: 4.7,
     prep_mins: 16,
-    cuisine_tags: ["High-Protein", "Bowls", "Salads", "Healthy"],
+    cuisine_tags: ["High-Protein", "Bowls", "Salads", "Healthy", "Cold Coffee", "Cafe", "Beverages"],
     dietary_tags: ["NON_VEG", "PURE_VEG"],
     menu: [
       {
@@ -189,6 +190,33 @@ const DEMO_RESTAURANTS: DemoRestaurant[] = [
         protein_g: 34,
         calories: 465,
         keywords: ["protein", "high-protein", "paneer", "bowl", "veg", "healthy"],
+      },
+      {
+        mcp_item_id: "CF-COLD-COF-04",
+        item_name: "Hazelnut Cold Coffee (300ml Chilled)",
+        unit_price_inr: 129,
+        dietary_tag: "PURE_VEG",
+        protein_g: 8,
+        calories: 210,
+        keywords: ["cold coffee", "coffee", "cold", "hazelnut", "cafe", "beverage", "drink", "late night", "veg"],
+      },
+      {
+        mcp_item_id: "CF-ICE-LAT-05",
+        item_name: "Classic Iced Latte (Zero Added Sugar)",
+        unit_price_inr: 119,
+        dietary_tag: "PURE_VEG",
+        protein_g: 7,
+        calories: 145,
+        keywords: ["cold coffee", "iced latte", "coffee", "latte", "iced", "cold", "cafe", "beverage", "veg"],
+      },
+      {
+        mcp_item_id: "CF-BRW-SHK-06",
+        item_name: "Chocolate Brownie Thick Shake (320ml)",
+        unit_price_inr: 139,
+        dietary_tag: "PURE_VEG",
+        protein_g: 9,
+        calories: 360,
+        keywords: ["chocolate", "brownie", "shake", "milkshake", "thick shake", "dessert", "cafe", "beverage", "veg"],
       },
     ],
   },
@@ -574,7 +602,16 @@ export const demoApi = {
     const rest =
       DEMO_RESTAURANTS.find((r) => r.restaurant_id === restaurantId) || DEMO_RESTAURANTS[0];
     return {
-      restaurant: { ...rest },
+      restaurant: {
+        ...rest,
+        is_live_mcp: false,
+        categories: [
+          {
+            title: "Campus Pooled Menu",
+            items: rest.menu.map((it) => ({ ...it, in_stock: true })),
+          },
+        ],
+      },
       mcp_trace: {
         layer: "SWIGGY_MCP",
         provider: "VadodaraSeedProvider (Demo Mode)",
@@ -865,87 +902,202 @@ export const demoApi = {
     const budgetMatch = text.match(/(?:under|below|max|₹|rs\.?)\s*(\d{2,4})/);
     const maxBudget =
       payload.max_budget_per_person_inr ?? (budgetMatch ? Number(budgetMatch[1]) : 180);
-    const groupMatch = text.match(/(\d{1,2})\s*(?:roommates?|friends?|people|students?)/);
-    const groupSize = groupMatch ? Math.max(1, Number(groupMatch[1])) : 3;
+    const groupMatch =
+      text.match(/(\d{1,2})\s*(?:roommates?|friends?|people|students?)/) ||
+      text.match(/\bfor\s+(\d{1,2})\b/);
+    const groupSize = groupMatch ? Math.max(1, Number(groupMatch[1])) : 1;
+
+    const fillerWords = new Set([
+      "find",
+      "search",
+      "show",
+      "get",
+      "give",
+      "me",
+      "some",
+      "good",
+      "best",
+      "craving",
+      "want",
+      "looking",
+      "please",
+      "options",
+      "combos",
+      "combo",
+      "for",
+      "with",
+      "in",
+      "near",
+      "at",
+      "the",
+      "a",
+      "an",
+    ]);
+    const cleanedSearch = text
+      .replace(/(?:under|below|max|within)\s*(?:₹|rs\.?|inr)?\s*\d{2,4}\b/g, " ")
+      .replace(/(?:₹|rs\.?|inr)\s*\d{2,4}\b/g, " ")
+      .replace(/\b\d{2,4}\s*(?:rs|inr|rupees|each|per\s*person)\b/g, " ")
+      .replace(/\b(?:for\s+)?\d{1,2}\s*(?:roommates?|friends?|people|persons?|students?|guys|girls)\b/g, " ")
+      .replace(/\bfor\s+\d{1,2}\b/g, " ")
+      .replace(/\b(?:pure[\s-]+veg|veg\s+only|non[\s-]+veg|vegetarian|no\s+onion|no\s+garlic|north[\s-]+east|northeast|sattvik|jain|halal|veg)\b/g, " ")
+      .split(/[^a-z0-9-]+/)
+      .filter((t) => t && !fillerWords.has(t))
+      .join(" ")
+      .trim();
+
+    const presetKws = [
+      "biryani",
+      "protein",
+      "high-protein",
+      "bowl",
+      "bowls",
+      "jain",
+      "thali",
+      "momo",
+      "momos",
+      "thukpa",
+      "pizza",
+      "pasta",
+      "cold coffee",
+      "coffee",
+      "latte",
+      "shake",
+    ].filter((k) => text.includes(k));
+    if (cleanedSearch && !presetKws.includes(cleanedSearch)) {
+      presetKws.push(cleanedSearch);
+    }
 
     const filters: AIDiscoverFilters = {
+      search_query: cleanedSearch,
       dietary_tags: Array.from(new Set(tags)),
       max_budget_per_person_inr: maxBudget,
       group_size: groupSize,
-      cuisine_keywords: ["biryani", "protein", "bowl", "jain", "thali", "momo", "thukpa", "pizza"].filter((k) =>
-        text.includes(k)
-      ),
+      cuisine_keywords: presetKws,
       parser_mode: "DETERMINISTIC_FALLBACK",
     };
 
-    const recommendations: AIComboRecommendation[] = [];
-    for (const rest of DEMO_RESTAURANTS) {
-      const batch =
-        state.batches.find(
-          (b) =>
-            b.restaurant_id === rest.restaurant_id &&
-            (!payload.pod_code || b.pod_code === payload.pod_code) &&
-            (b.status === "OPEN" || b.status === "EXTENDED")
-        ) || state.batches.find((b) => b.restaurant_id === rest.restaurant_id);
-      const pooledFee = batch?.pooled_fee_inr ?? 20;
-      const soloFee = batch?.solo_fee_inr ?? 85;
-
-      for (const item of rest.menu) {
-        if (filters.dietary_tags.length) {
-          const matchesTag =
-            filters.dietary_tags.includes(item.dietary_tag) ||
-            (filters.dietary_tags.includes("NON_VEG") && item.dietary_tag === "HALAL");
-          if (!matchesTag) continue;
+    const scoreRelevance = (
+      itemName: string,
+      restName: string,
+      keywords: string[]
+    ): number => {
+      if (!cleanedSearch) return 1;
+      const dishBlob = `${itemName} ${keywords.join(" ")}`.toLowerCase();
+      const restBlob = restName.toLowerCase();
+      const clauses = cleanedSearch.split(/\s+\bor\b\s+|,/).map((c) => c.trim()).filter(Boolean);
+      let best = 0;
+      for (const clause of clauses) {
+        if (dishBlob.includes(clause)) {
+          best = Math.max(best, 120);
+          continue;
         }
-        const totalPerPerson = item.unit_price_inr + pooledFee;
-        const soloTotal = item.unit_price_inr + soloFee;
-        const savings = soloTotal - totalPerPerson;
-        recommendations.push({
-          restaurant_id: rest.restaurant_id,
-          restaurant_name: rest.restaurant_name,
-          restaurant_area: rest.restaurant_area,
-          distance_km: rest.distance_km,
-          batch_id: batch?.id ?? null,
-          run_slot: batch?.run_slot ?? "7:30 PM Dinner Run",
-          current_orders: batch?.current_orders ?? 12,
-          target_orders: batch?.target_orders ?? 20,
-          pooled_fee_inr: pooledFee,
-          solo_fee_inr: soloFee,
-          item: {
-            mcp_item_id: item.mcp_item_id,
-            item_name: item.item_name,
-            unit_price_inr: item.unit_price_inr,
-            dietary_tag: item.dietary_tag,
-            protein_g: item.protein_g,
-            calories: item.calories,
-          },
-          food_total_for_group_inr: item.unit_price_inr * groupSize,
-          delivery_share_per_person_inr: pooledFee,
-          total_per_person_inr: totalPerPerson,
-          solo_total_per_person_inr: soloTotal,
-          savings_per_person_inr: savings,
-          within_budget: totalPerPerson <= maxBudget,
-          batch_eligible: Boolean(batch && (batch.status === "OPEN" || batch.status === "EXTENDED")),
-          match_reason: `${item.protein_g ? `${item.protein_g}g protein • ` : ""}Saves ₹${savings}/person vs solo ₹${soloFee}`,
-        });
+        const toks = clause.split(/[^a-z0-9]+/).filter((t) => t.length >= 2 && t !== "and" && t !== "with");
+        if (!toks.length) continue;
+        const hits = toks.filter(
+          (tok) => dishBlob.includes(tok) || (tok.length > 3 && tok.endsWith("s") && dishBlob.includes(tok.slice(0, -1)))
+        ).length;
+        if (hits === toks.length) best = Math.max(best, 90 + hits * 10);
+        else if (toks.length >= 3 && hits >= toks.length - 1) best = Math.max(best, 60 + hits * 10);
       }
-    }
+      return best;
+    };
 
-    recommendations.sort(
+    const buildCards = (requireRelevance: boolean): Array<{ score: number; rec: AIComboRecommendation }> => {
+      const list: Array<{ score: number; rec: AIComboRecommendation }> = [];
+      for (const rest of DEMO_RESTAURANTS) {
+        const batch =
+          state.batches.find(
+            (b) =>
+              b.restaurant_id === rest.restaurant_id &&
+              (!payload.pod_code || b.pod_code === payload.pod_code) &&
+              (b.status === "OPEN" || b.status === "EXTENDED")
+          ) || state.batches.find((b) => b.restaurant_id === rest.restaurant_id);
+        const pooledFee = batch?.pooled_fee_inr ?? 20;
+        const soloFee = batch?.solo_fee_inr ?? 85;
+
+        for (const item of rest.menu) {
+          if (filters.dietary_tags.length) {
+            const matchesTag =
+              filters.dietary_tags.includes(item.dietary_tag) ||
+              (filters.dietary_tags.includes("NON_VEG") && item.dietary_tag === "HALAL");
+            if (!matchesTag) continue;
+          }
+          const score = scoreRelevance(item.item_name, rest.restaurant_name, item.keywords);
+          if (requireRelevance && cleanedSearch && score <= 0) continue;
+
+          const totalPerPerson = item.unit_price_inr + pooledFee;
+          const soloTotal = item.unit_price_inr + soloFee;
+          const savings = soloTotal - totalPerPerson;
+          list.push({
+            score,
+            rec: {
+              restaurant_id: rest.restaurant_id,
+              restaurant_name: rest.restaurant_name,
+              restaurant_area: rest.restaurant_area,
+              distance_km: rest.distance_km,
+              batch_id: batch?.id ?? null,
+              run_slot: batch?.run_slot ?? "7:30 PM Dinner Run",
+              is_live_mcp: false,
+              current_orders: batch?.current_orders ?? 12,
+              target_orders: batch?.target_orders ?? 20,
+              pooled_fee_inr: pooledFee,
+              solo_fee_inr: soloFee,
+              item: {
+                mcp_item_id: item.mcp_item_id,
+                item_name: item.item_name,
+                unit_price_inr: item.unit_price_inr,
+                dietary_tag: item.dietary_tag,
+                protein_g: item.protein_g,
+                calories: item.calories,
+              },
+              food_total_for_group_inr: item.unit_price_inr * groupSize,
+              delivery_share_per_person_inr: pooledFee,
+              total_per_person_inr: totalPerPerson,
+              solo_total_per_person_inr: soloTotal,
+              savings_per_person_inr: savings,
+              within_budget: totalPerPerson <= maxBudget,
+              over_budget_by_inr: Math.max(0, totalPerPerson - maxBudget),
+              batch_eligible: Boolean(batch && (batch.status === "OPEN" || batch.status === "EXTENDED")),
+              match_reason: `${item.protein_g ? `${item.protein_g}g protein • ` : ""}Saves ₹${savings}/person vs solo ₹${soloFee}`,
+            },
+          });
+        }
+      }
+      return list;
+    };
+
+    const scored = buildCards(true);
+    scored.sort(
       (a, b) =>
-        Number(a.within_budget === false) - Number(b.within_budget === false) ||
-        a.total_per_person_inr - b.total_per_person_inr
+        b.score - a.score ||
+        Number(a.rec.within_budget === false) - Number(b.rec.within_budget === false) ||
+        a.rec.total_per_person_inr - b.rec.total_per_person_inr
     );
+    const recommendations = scored.map((s) => s.rec);
+
+    let notice: string | null = null;
+    let popularAlternatives: AIComboRecommendation[] = [];
+    if (!recommendations.length && cleanedSearch) {
+      notice = `No exact match for '${cleanedSearch}' in active seeded batches — showing popular campus combos below`;
+      popularAlternatives = buildCards(false)
+        .sort(
+          (a, b) =>
+            Number(a.rec.within_budget === false) - Number(b.rec.within_budget === false) ||
+            a.rec.total_per_person_inr - b.rec.total_per_person_inr
+        )
+        .slice(0, 3)
+        .map((s) => s.rec);
+    }
 
     const mcpTraces: MCPTraceEntry[] = [
       {
         layer: "SWIGGY_MCP",
         provider: "VadodaraSeedProvider (Demo Mode)",
         tool: "swiggy_mcp.discover_restaurants",
-        status: "OK_DEMO_CATALOG",
+        status: recommendations.length ? "OK_DEMO_CATALOG" : "OK_DEMO_CATALOG_NO_MATCH",
         latency_ms: 14,
-        request: { area: "Parul University, Waghodia", max_budget_inr: maxBudget },
-        response_preview: { matched_count: DEMO_RESTAURANTS.length },
+        request: { area: "Parul University, Waghodia", search_query: cleanedSearch, max_budget_inr: maxBudget },
+        response_preview: { matched_count: recommendations.length },
         timestamp: nowIso(),
       },
       {
@@ -954,7 +1106,7 @@ export const demoApi = {
         tool: "rasadhara.python_split_and_eligibility",
         status: "OK",
         latency_ms: 4,
-        request: { group_size: groupSize, max_budget_per_person_inr: maxBudget },
+        request: { search_query: cleanedSearch, group_size: groupSize, max_budget_per_person_inr: maxBudget },
         response_preview: {
           evaluated_items: recommendations.length,
           within_budget_count: recommendations.filter((r) => r.within_budget).length,
@@ -964,7 +1116,14 @@ export const demoApi = {
       },
     ];
 
-    return { filters, recommendations: recommendations.slice(0, 9), mcp_traces: mcpTraces };
+    return {
+      filters,
+      source_badge: "SEED_FALLBACK + PYTHON_SPLIT",
+      recommendations: recommendations.slice(0, 9),
+      popular_alternatives: popularAlternatives,
+      notice,
+      mcp_traces: mcpTraces,
+    };
   },
 
   getPickupTracking: (batchId: number): PickupTrackingResponse => {
@@ -1281,4 +1440,15 @@ export const demoApi = {
     state = makeInitialState();
     return { reset: true };
   },
+
+  getMcpStatus: (): MCPStatusResponse => ({
+    mode: "SEED_FALLBACK",
+    connected: false,
+    tools_discovered: 0,
+    active_address: null,
+    cache_backend: "memory_fallback",
+    cooldown_seconds_remaining: 0,
+    reauth_required: false,
+    live_mcp_enabled: false,
+  }),
 };

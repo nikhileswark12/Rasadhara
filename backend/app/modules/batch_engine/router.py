@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.core.ws_manager import ws_manager
+from app.models.domain import AuditLayer, BatchAuditLog
 from app.modules.batch_engine.service import (
     apply_batch_fallback,
     get_batch_crates,
@@ -34,8 +35,7 @@ router = APIRouter(tags=["batches"])
 
 @router.get("/api/pods", response_model=List[CampusPodOut])
 async def get_campus_pods(db: AsyncSession = Depends(get_db)) -> List[CampusPodOut]:
-    pods = await list_pods(db)
-    return [CampusPodOut.model_validate(p) for p in pods]
+    return await list_pods(db)
 
 
 @router.get("/api/batches", response_model=List[BatchSummaryOut])
@@ -86,11 +86,31 @@ async def fallback_batch(
 
 
 @router.get("/api/restaurants/{restaurant_id}/menu")
-async def get_restaurant_menu(restaurant_id: str) -> Dict[str, Any]:
+async def get_restaurant_menu(
+    restaurant_id: str,
+    db: AsyncSession = Depends(get_db),
+) -> Dict[str, Any]:
     provider = get_commerce_provider()
     menu, trace = await provider.get_menu(restaurant_id)
     if menu is None:
         raise HTTPException(status_code=404, detail=f"Restaurant {restaurant_id} not found")
+    if trace.layer == "SWIGGY_MCP" and trace.status == "OK_LIVE_MCP":
+        db.add(
+            BatchAuditLog(
+                batch_id=None,
+                layer=AuditLayer.SWIGGY_MCP,
+                action=trace.tool,
+                summary=f"Live Swiggy MCP {trace.tool} ({trace.latency_ms} ms)",
+                payload_json={
+                    "source": "SWIGGY_MCP",
+                    "tool": trace.tool,
+                    "latency_ms": trace.latency_ms,
+                    "response_snippet": trace.response_preview,
+                    "timestamp": trace.timestamp,
+                },
+            )
+        )
+        await db.commit()
     return {"restaurant": menu, "mcp_trace": trace}
 
 

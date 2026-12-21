@@ -8,11 +8,13 @@ import {
   MapPin,
   Plus,
   Radio,
+  Search,
   ShieldCheck,
   Sparkles,
   Star,
   Users,
   Utensils,
+  X,
 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { api } from "../../api/client";
@@ -37,6 +39,7 @@ interface CityRunsScreenProps {
   onAddToCart: (item: Omit<LocalCartItem, "quantity">) => void;
   onUpdateCartQty: (mcpItemId: string, batchId: number, delta: number) => void;
   onTriggerToast: (title: string, subtitle: string, tone?: "emerald" | "orange") => void;
+  onSearchSwiggy?: (query: string) => void;
 }
 
 const RESTAURANT_CARD_META: Record<
@@ -163,9 +166,11 @@ export const CityRunsScreen: React.FC<CityRunsScreenProps> = ({
   onAddToCart,
   onUpdateCartQty,
   onTriggerToast,
+  onSearchSwiggy,
 }) => {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
+  const [searchText, setSearchText] = useState("");
   const [joinBatchTarget, setJoinBatchTarget] = useState<BatchSummary | null>(null);
   const [studentName, setStudentName] = useState("Kunal Verma");
   const [bhawanRoom, setBhawanRoom] = useState("Tagore B-208");
@@ -248,8 +253,73 @@ export const CityRunsScreen: React.FC<CityRunsScreenProps> = ({
   const dinnerBatch = batches.find((b) => b.run_slot.includes("7:30")) || featuredBatch;
   const lateBatch = batches.find((b) => b.run_slot.includes("10:30"));
 
+  const normalizedQuery = searchText.trim().toLowerCase();
+  const filteredBatches = normalizedQuery
+    ? batches.filter((b) => {
+        const meta = RESTAURANT_CARD_META[b.restaurant_id];
+        const haystack = [
+          b.restaurant_name,
+          b.restaurant_area,
+          b.run_slot,
+          ...b.cuisine_tags,
+          meta?.featuredItem.item_name ?? "",
+        ]
+          .join(" ")
+          .toLowerCase();
+        return haystack.includes(normalizedQuery);
+      })
+    : batches;
+
+  const handleSearchSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = searchText.trim();
+    if (!cleaned) {
+      navigate("/ai-coordinator");
+      return;
+    }
+    if (onSearchSwiggy) {
+      onSearchSwiggy(cleaned);
+    } else {
+      navigate("/ai-coordinator");
+    }
+  };
+
   return (
     <div className="space-y-6">
+      {/* Live Food Search Bar (filters batches + routes straight into Swiggy Live MCP) */}
+      <form
+        onSubmit={handleSearchSubmit}
+        className="flex flex-col gap-2.5 rounded-2xl border border-slate-200 bg-white p-2.5 shadow-sm dark:border-[#2A2F3D] dark:bg-[#1A1D24] sm:flex-row sm:items-center sm:p-3"
+      >
+        <div className="relative flex-1">
+          <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400 dark:text-gray-500" />
+          <input
+            type="text"
+            value={searchText}
+            onChange={(e) => setSearchText(e.target.value)}
+            placeholder="Search any dish or restaurant (e.g., cold coffee, masala dosa, biryani)..."
+            aria-label="Search any dish or restaurant on Swiggy"
+            className="w-full rounded-xl border border-slate-200 bg-[#F2F3F7] py-2.5 pl-10 pr-9 text-sm font-semibold text-[#282C3F] placeholder:text-slate-400 focus:border-[#FC8019] focus:bg-white focus:outline-none dark:border-[#2A2F3D] dark:bg-[#222631] dark:text-gray-100 dark:placeholder:text-gray-500 dark:focus:bg-[#222631]"
+          />
+          {searchText && (
+            <button
+              type="button"
+              aria-label="Clear search"
+              onClick={() => setSearchText("")}
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-lg p-1 text-slate-400 hover:bg-slate-200/70 hover:text-slate-700 dark:text-gray-500 dark:hover:bg-[#2A2F3D] dark:hover:text-gray-200"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </div>
+        <button
+          type="submit"
+          className="inline-flex shrink-0 items-center justify-center gap-2 rounded-xl bg-[#FC8019] px-5 py-2.5 text-xs font-extrabold text-white shadow-sm transition hover:bg-[#E56D0A]"
+        >
+          <Search className="h-3.5 w-3.5" />
+          <span>Search Swiggy</span>
+        </button>
+      </form>
       {/* Hero Banner: Parul University City-Runs */}
       <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-[#2A2F3D] dark:bg-[#1A1D24] sm:p-6">
         <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-center">
@@ -473,9 +543,26 @@ export const CityRunsScreen: React.FC<CityRunsScreenProps> = ({
               <div key={i} className="h-64 animate-pulse rounded-2xl bg-white p-5 dark:bg-[#1A1D24]" />
             ))}
           </div>
+        ) : filteredBatches.length === 0 && searchText.trim() ? (
+          <div className="flex flex-col items-start justify-between gap-3 rounded-2xl border border-dashed border-[#FC8019]/50 bg-[#FFF3E8]/60 p-5 dark:border-[#FC8019]/40 dark:bg-[#FC8019]/10 sm:flex-row sm:items-center">
+            <div className="text-sm font-bold text-[#282C3F] dark:text-gray-100">
+              No active City-Run for &quot;{searchText.trim()}&quot; yet — press{" "}
+              <span className="text-[#FC8019]">Enter</span> to search live on Swiggy MCP
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                onSearchSwiggy ? onSearchSwiggy(searchText.trim()) : navigate("/ai-coordinator")
+              }
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-[#FC8019] px-4 py-2 text-xs font-extrabold text-white shadow-sm transition hover:bg-[#E56D0A]"
+            >
+              <Search className="h-3.5 w-3.5" />
+              Search Swiggy Live
+            </button>
+          </div>
         ) : (
           <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
-            {batches.map((b) => {
+            {filteredBatches.map((b) => {
               const pct = Math.min(100, Math.round((b.current_orders / b.target_orders) * 100));
               const isSelected = b.id === featuredBatch?.id;
               const isUnderMin = b.current_orders < b.min_orders;

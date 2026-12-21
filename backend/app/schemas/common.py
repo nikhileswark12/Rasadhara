@@ -12,6 +12,7 @@ class MCPTraceEntry(BaseModel):
     tool: str
     status: str
     latency_ms: int
+    cache: Optional[Literal["REDIS_HIT", "MEMORY_HIT", "MISS"]] = None
     request: Dict[str, Any] = Field(default_factory=dict)
     response_preview: Dict[str, Any] = Field(default_factory=dict)
     timestamp: str
@@ -179,6 +180,7 @@ class AIDiscoverRequest(BaseModel):
 
 
 class AIDiscoverFilters(BaseModel):
+    search_query: str = ""
     dietary_tags: List[DietaryTag] = Field(default_factory=list)
     max_budget_per_person_inr: int = Field(default=220, ge=50, le=2000)
     group_size: int = Field(default=1, ge=1, le=20)
@@ -191,6 +193,11 @@ class AIComboItem(BaseModel):
     item_name: str
     unit_price_inr: int
     dietary_tag: DietaryTag
+    category: Optional[str] = None
+    description: Optional[str] = None
+    image_url: Optional[str] = None
+    variant_summary: Optional[str] = None
+    in_stock: bool = True
     protein_g: Optional[int] = None
     calories: Optional[int] = None
 
@@ -202,6 +209,7 @@ class AIComboRecommendation(BaseModel):
     distance_km: float
     batch_id: Optional[int] = None
     run_slot: str
+    is_live_mcp: bool = False
     current_orders: int
     target_orders: int
     pooled_fee_inr: int
@@ -213,13 +221,17 @@ class AIComboRecommendation(BaseModel):
     solo_total_per_person_inr: int
     savings_per_person_inr: int
     within_budget: bool
+    over_budget_by_inr: int = 0
     batch_eligible: bool
     match_reason: str
 
 
 class AIDiscoverResponse(BaseModel):
     filters: AIDiscoverFilters
+    source_badge: str = "SEED_FALLBACK + PYTHON_SPLIT"
     recommendations: List[AIComboRecommendation]
+    popular_alternatives: List[AIComboRecommendation] = Field(default_factory=list)
+    notice: Optional[str] = None
     mcp_traces: List[MCPTraceEntry]
 
 

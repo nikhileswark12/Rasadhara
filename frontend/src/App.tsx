@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { AnimatePresence, motion } from "framer-motion";
 import { CheckCircle2, Sparkles, X } from "lucide-react";
-import { BrowserRouter, Route, Routes, useLocation } from "react-router-dom";
+import { BrowserRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { api } from "./api/client";
 import type { LocalCartItem } from "./api/types";
 import { DemoControlsPill } from "./components/DemoControlsPill";
@@ -34,12 +34,14 @@ interface ToastState {
 
 const AppShell: React.FC = () => {
   const location = useLocation();
+  const navigate = useNavigate();
   const { wipeDirection } = useTheme();
   const [selectedPodCode, setSelectedPodCode] = useState("TAGORE_SHASTRI");
   const [activeBatchId, setActiveBatchId] = useState<number | null>(1);
   const [studentRewardsEnabled, setStudentRewardsEnabled] = useState(false);
   const [cartItems, setCartItems] = useState<LocalCartItem[]>([]);
   const [toast, setToast] = useState<ToastState | null>(null);
+  const [pendingAiQuery, setPendingAiQuery] = useState<string | null>(null);
 
   const { data: pods = [] } = useQuery({
     queryKey: ["pods"],
@@ -183,6 +185,10 @@ const AppShell: React.FC = () => {
                 onAddToCart={addToCart}
                 onUpdateCartQty={updateCartQty}
                 onTriggerToast={triggerToast}
+                onSearchSwiggy={(query) => {
+                  setPendingAiQuery(query);
+                  navigate("/ai-coordinator");
+                }}
               />
             }
           />
@@ -195,6 +201,8 @@ const AppShell: React.FC = () => {
                 cartItems={cartItems}
                 onAddToCart={addToCart}
                 onUpdateCartQty={updateCartQty}
+                initialSearchQuery={pendingAiQuery}
+                onConsumeInitialSearch={() => setPendingAiQuery(null)}
               />
             }
           />

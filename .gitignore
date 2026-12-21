@@ -12,6 +12,8 @@
 *.p12
 *credentials*.json
 *secret*.json
+.swiggy_mcp_token.json
+backend/.swiggy_mcp_token.json
 
 # --- Python / FastAPI / Pytest (backend/) ---
 .venv/
@@ -49,6 +51,7 @@ logs/
 tmp/
 temp/
 *.tmp
+verify_*.py
 
 # --- Local Database Dumps & Scratch Data ---
 *.sqlite
