@@ -20,10 +20,15 @@ import type {
 
 const RAW_API_URL = (import.meta.env.VITE_API_URL || "").trim().replace(/\/+$/, "");
 const SHOULD_TRY_LIVE = Boolean(RAW_API_URL) || import.meta.env.DEV;
+const COLD_START_BANNER_DELAY_MS = 3000;
+const REQUEST_TIMEOUT_MS = 20000;
 
 let demoMode = !SHOULD_TRY_LIVE;
 let mcpStatusPromise: Promise<MCPStatusResponse> | null = null;
+let wakingBackend = false;
+let activeWakeCount = 0;
 const demoListeners = new Set<(active: boolean) => void>();
+const wakingListeners = new Set<(waking: boolean) => void>();
 
 export function isDemoModeActive(): boolean {
   return demoMode;
@@ -34,6 +39,24 @@ export function subscribeDemoMode(listener: (active: boolean) => void): () => vo
   return () => {
     demoListeners.delete(listener);
   };
+}
+
+export function isBackendWaking(): boolean {
+  return wakingBackend;
+}
+
+export function subscribeBackendWaking(listener: (waking: boolean) => void): () => void {
+  wakingListeners.add(listener);
+  return () => {
+    wakingListeners.delete(listener);
+  };
+}
+
+function updateBackendWaking(next: boolean): void {
+  if (wakingBackend !== next) {
+    wakingBackend = next;
+    wakingListeners.forEach((fn) => fn(next));
+  }
 }
 
 function activateDemoMode(): void {
@@ -83,9 +106,21 @@ async function apiFetchWithFallback<T>(
     return fallbackFn();
   }
 
+  const controller = new AbortController();
+  let wakeTriggered = false;
+  const wakeTimer = setTimeout(() => {
+    wakeTriggered = true;
+    activeWakeCount += 1;
+    updateBackendWaking(true);
+  }, COLD_START_BANNER_DELAY_MS);
+  const timeoutTimer = setTimeout(() => {
+    controller.abort();
+  }, REQUEST_TIMEOUT_MS);
+
   try {
     const res = await fetch(`${RAW_API_URL}${path}`, {
       headers: { "Content-Type": "application/json", ...(init?.headers || {}) },
+      signal: controller.signal,
       ...init,
     });
 
@@ -112,15 +147,26 @@ async function apiFetchWithFallback<T>(
 
     return (await res.json()) as T;
   } catch (err) {
-    if (err instanceof TypeError || (err instanceof Error && err.message.startsWith("Failed to fetch"))) {
-      activateDemoMode();
-      return fallbackFn();
-    }
-    if (err instanceof SyntaxError) {
+    if (
+      (err instanceof DOMException && err.name === "AbortError") ||
+      (err instanceof Error && err.name === "AbortError") ||
+      err instanceof TypeError ||
+      (err instanceof Error && err.message.startsWith("Failed to fetch")) ||
+      err instanceof SyntaxError
+    ) {
       activateDemoMode();
       return fallbackFn();
     }
     throw err;
+  } finally {
+    clearTimeout(wakeTimer);
+    clearTimeout(timeoutTimer);
+    if (wakeTriggered) {
+      activeWakeCount = Math.max(0, activeWakeCount - 1);
+      if (activeWakeCount === 0) {
+        updateBackendWaking(false);
+      }
+    }
   }
 }
 

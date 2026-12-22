@@ -584,3 +584,106 @@ async def test_refresh_token_and_deployment_cors_config(tmp_path, monkeypatch):
     )
     assert "https://rasadhara.pages.dev" in cfg.cors_origin_list
     assert "http://localhost:5173" in cfg.cors_origin_list
+
+
+@pytest.mark.asyncio
+async def test_postgres_mcp_tokens_env_seed_refresh_and_admin_guard(tmp_path, monkeypatch):
+    """Verify mcp_tokens Postgres seeding/refresh persistence, Neon URL normalization, /health, and production ADMIN_API_KEY 403 guard."""
+    import json
+    import time
+    from sqlalchemy import delete
+    from app.core.config import Settings, normalize_asyncpg_url
+    from app.core.database import AsyncSessionLocal
+    from app.models.domain import MCPToken
+
+    # 1. URL normalization for Neon / Render postgres://...?sslmode=require
+    norm_url, c_args = normalize_asyncpg_url("postgres://user:pass@ep-cool.neon.tech/neondb?sslmode=require&channel_binding=require")
+    assert norm_url == "postgresql+asyncpg://user:pass@ep-cool.neon.tech/neondb"
+    assert c_args == {"ssl": "require"}
+
+    # Clean mcp_tokens table first
+    async with AsyncSessionLocal() as db:
+        await db.execute(delete(MCPToken))
+        await db.commit()
+
+    env_payload = json.dumps(
+        {
+            "tokens": {
+                "access_token": "env-seeded-access",
+                "refresh_token": "env-refresh-tok",
+                "expires_in": 30,
+                "expires_at": time.time() + 30,  # within 60s -> triggers proactive refresh
+            },
+            "metadata": {"active_address": "Parul Campus", "active_address_id": "addr-1"},
+        }
+    )
+    fake_settings = Settings(
+        ENVIRONMENT="production",
+        ADMIN_API_KEY="super-secret-admin-key",
+        SWIGGY_MCP_TOKEN_JSON=env_payload,
+    )
+    monkeypatch.setattr(swiggy_mod, "get_settings", lambda: fake_settings)
+    import app.modules.mcp_client.router as router_mod
+    monkeypatch.setattr(router_mod, "get_settings", lambda: fake_settings)
+
+    # 2. Seed from SWIGGY_MCP_TOKEN_JSON -> persisted into Postgres mcp_tokens
+    c1 = SwiggyFoodMCPClient(token_path=tmp_path / "ephemeral_missing.json", use_db_persistence=True)
+    source1 = await c1.bootstrap_tokens_from_db()
+    assert source1 == "env_seeded"
+    assert c1.has_tokens()
+
+    # 3. Auto-refresh within 60s saves refreshed access_token back to Postgres mcp_tokens
+    class _FakeResp:
+        status_code = 200
+        headers = {}
+
+        def json(self):
+            return {"access_token": "db-refreshed-access", "expires_in": 432000}
+
+    class _FakeAsyncClient:
+        def __init__(self, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url, json=None, headers=None):
+            return _FakeResp()
+
+    monkeypatch.setattr(swiggy_mod.httpx, "AsyncClient", _FakeAsyncClient)
+    tok = await c1._ensure_valid_access_token()
+    assert tok == "db-refreshed-access"
+
+    # 4. New client after ephemeral wipe loads refreshed token straight from Postgres (priority 1)
+    c2 = SwiggyFoodMCPClient(token_path=tmp_path / "fresh_container.json", use_db_persistence=True)
+    source2 = await c2.bootstrap_tokens_from_db()
+    assert source2 == "postgres"
+    assert c2.storage.get_raw_tokens()["access_token"] == "db-refreshed-access"
+
+    # 5. Production ADMIN_API_KEY guard on /api/mcp/auth/* + /health check
+    monkeypatch.setattr(swiggy_mod, "_swiggy_mcp_client", c2)
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        h = await client.get("/health")
+        assert h.status_code == 200
+        hj = h.json()
+        assert hj["db"] == "ok"
+        assert hj["redis"] in ("ok", "redis", "memory_fallback")
+        assert hj["mcp"] in ("LIVE_MCP", "SEED_FALLBACK")
+
+        assert (await client.post("/api/mcp/auth/disconnect")).status_code == 403
+        assert (await client.get("/api/mcp/auth/start", params={"json_only": True})).status_code == 403
+        assert (await client.get("/api/mcp/auth/callback")).status_code == 403
+
+        ok_disc = await client.post(
+            "/api/mcp/auth/disconnect",
+            headers={"X-Admin-Api-Key": "super-secret-admin-key"},
+        )
+        assert ok_disc.status_code == 200
+
+    async with AsyncSessionLocal() as db:
+        await db.execute(delete(MCPToken))
+        await db.commit()

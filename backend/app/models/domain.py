@@ -238,3 +238,15 @@ class BatchAuditLog(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
     batch: Mapped[Optional["CityRunBatch"]] = relationship(back_populates="audit_logs")
+
+
+class MCPToken(Base):
+    """Persisted OAuth tokens for Swiggy Food MCP across ephemeral cloud deploys."""
+
+    __tablename__ = "mcp_tokens"
+
+    provider: Mapped[str] = mapped_column(String(64), primary_key=True)
+    token_json: Mapped[Dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )

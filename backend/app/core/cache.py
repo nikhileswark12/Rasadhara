@@ -63,6 +63,15 @@ class CacheService:
             self._redis = None
             self._redis_available = False
 
+    async def ping_ok(self) -> bool:
+        if self._redis is None or not self._redis_available:
+            return False
+        try:
+            return bool(await self._redis.ping())
+        except Exception:
+            self._redis_available = False
+            return False
+
     def _jittered_ttl(self, ttl_seconds: int) -> int:
         if ttl_seconds <= 1:
             return 1

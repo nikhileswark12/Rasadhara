@@ -1,7 +1,8 @@
+import secrets
 from typing import Any, Dict, Optional
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import RedirectResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -21,6 +22,27 @@ def _frontend_redirect_base() -> str:
     return get_settings().FRONTEND_URL.strip().rstrip("/") + "/"
 
 
+def require_admin_in_prod(
+    x_admin_api_key: Optional[str] = Header(default=None, alias="X-Admin-Api-Key"),
+    authorization: Optional[str] = Header(default=None),
+) -> None:
+    """Protect MCP auth mutation routes in production using ADMIN_API_KEY."""
+    settings = get_settings()
+    if not settings.is_production:
+        return
+
+    expected = settings.ADMIN_API_KEY.strip()
+    candidate = (x_admin_api_key or "").strip()
+    if not candidate and authorization and authorization.lower().startswith("bearer "):
+        candidate = authorization[7:].strip()
+
+    if not expected or not candidate or not secrets.compare_digest(candidate, expected):
+        raise HTTPException(
+            status_code=403,
+            detail="Forbidden: valid X-Admin-Api-Key header required in production.",
+        )
+
+
 @router.get("/api/mcp/status")
 async def get_mcp_status() -> Dict[str, Any]:
     """Return live Swiggy MCP connection mode, discovered tool count, and active saved address."""
@@ -32,6 +54,7 @@ async def get_mcp_status() -> Dict[str, Any]:
 async def start_mcp_oauth(
     request: Request,
     json_only: bool = Query(default=False),
+    _: None = Depends(require_admin_in_prod),
 ) -> Any:
     """Initiate OAuth 2.1 + PKCE flow against Swiggy Food MCP and redirect to sign-in."""
     client = get_swiggy_mcp_client()
@@ -59,6 +82,7 @@ async def mcp_oauth_callback(
     iss: Optional[str] = Query(default=None),
     error: Optional[str] = Query(default=None),
     error_description: Optional[str] = Query(default=None),
+    _: None = Depends(require_admin_in_prod),
 ) -> RedirectResponse:
     """Complete OAuth 2.1 PKCE token exchange, run tools/list + get_addresses, and return to UI."""
     frontend_url = _frontend_redirect_base()
@@ -81,7 +105,7 @@ async def mcp_oauth_callback(
 
 
 @router.post("/api/mcp/auth/disconnect")
-async def disconnect_mcp() -> Dict[str, Any]:
+async def disconnect_mcp(_: None = Depends(require_admin_in_prod)) -> Dict[str, Any]:
     """Clear stored Swiggy MCP OAuth tokens and revert cleanly to SEED_FALLBACK."""
     client = get_swiggy_mcp_client()
     return await client.disconnect()

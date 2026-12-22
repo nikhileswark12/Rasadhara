@@ -3,6 +3,7 @@ from typing import Dict
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import text
 
 from app.core.cache import cache_service
 from app.core.config import get_settings
@@ -27,6 +28,10 @@ async def lifespan(_: FastAPI):
             await seed_database(session)
         except Exception:
             # Allow app import/tests when migrations haven't run yet
+            await session.rollback()
+        try:
+            await get_swiggy_mcp_client().bootstrap_tokens_from_db(db=session)
+        except Exception:
             await session.rollback()
     try:
         yield
@@ -60,4 +65,22 @@ app.include_router(mcp_router)
 
 @app.get("/health")
 async def health_check() -> Dict[str, str]:
-    return {"status": "ok", "service": "rasadhara", "tagline": "har boond me ek kahani"}
+    db_status = "error"
+    try:
+        async with AsyncSessionLocal() as session:
+            await session.execute(text("SELECT 1"))
+            db_status = "ok"
+    except Exception:
+        db_status = "error"
+
+    redis_ok = await cache_service.ping_ok()
+    redis_status = "ok" if redis_ok else cache_service.backend_name
+    mcp_status = get_swiggy_mcp_client().get_status()["mode"]
+    return {
+        "status": "ok" if db_status == "ok" else "degraded",
+        "db": db_status,
+        "redis": redis_status,
+        "mcp": mcp_status,
+        "service": "rasadhara",
+        "tagline": "har boond me ek kahani",
+    }

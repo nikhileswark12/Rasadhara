@@ -82,25 +82,62 @@ async def _select_mcp_scopes(offered: List[str]) -> List[str]:
     return preferred or [offered[0]]
 
 
+def _normalize_store_payload(raw_data: Dict[str, Any]) -> Dict[str, Any]:
+    """Normalize either {tokens, client_info, metadata} or flat {access_token, ...} into canonical store dict."""
+    if not isinstance(raw_data, dict):
+        return {}
+    if isinstance(raw_data.get("tokens"), dict):
+        store = dict(raw_data)
+    elif raw_data.get("access_token"):
+        store = {"tokens": dict(raw_data)}
+    else:
+        store = dict(raw_data)
+    tokens = store.get("tokens")
+    if isinstance(tokens, dict):
+        if not store.get("token_obtained_at"):
+            store["token_obtained_at"] = time.time()
+        if not tokens.get("expires_at") and isinstance(tokens.get("expires_in"), (int, float)):
+            tokens["expires_at"] = float(store["token_obtained_at"]) + float(tokens["expires_in"])
+    return store
+
+
 class FileTokenStorage(TokenStorage):
-    """Persists OAuth 2.1 tokens, DCR client info, and discovered Swiggy MCP metadata locally."""
+    """Persists OAuth 2.1 tokens, DCR client info, and discovered Swiggy MCP metadata locally + in memory."""
 
     def __init__(self, path: Path = DEFAULT_TOKEN_FILE) -> None:
         self.path = path
+        self._mem_cache: Optional[Dict[str, Any]] = None
 
     def _read_store(self) -> Dict[str, Any]:
+        if self._mem_cache is not None:
+            return dict(self._mem_cache)
         if not self.path.exists():
             return {}
         try:
-            return json.loads(self.path.read_text(encoding="utf-8"))
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                self._mem_cache = data
+                return dict(data)
         except Exception:
-            return {}
+            pass
+        return {}
 
     def _write_store(self, data: Dict[str, Any]) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
-        tmp.replace(self.path)
+        self._mem_cache = dict(data)
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
+            tmp.replace(self.path)
+        except OSError:
+            pass
+
+    def load_store_dict(self, raw_data: Dict[str, Any], write_disk: bool = False) -> Dict[str, Any]:
+        normalized = _normalize_store_payload(raw_data)
+        self._mem_cache = dict(normalized)
+        if write_disk:
+            self._write_store(normalized)
+        return normalized
 
     async def get_tokens(self) -> Optional[Any]:
         raw = self._read_store().get("tokens")
@@ -113,8 +150,12 @@ class FileTokenStorage(TokenStorage):
 
     async def set_tokens(self, tokens: Any) -> None:
         data = self._read_store()
-        data["tokens"] = tokens.model_dump(mode="json") if hasattr(tokens, "model_dump") else tokens
-        data["token_obtained_at"] = time.time()
+        tok_dict = tokens.model_dump(mode="json") if hasattr(tokens, "model_dump") else dict(tokens)
+        now = time.time()
+        data["token_obtained_at"] = now
+        if isinstance(tok_dict.get("expires_in"), (int, float)) and not tok_dict.get("expires_at"):
+            tok_dict["expires_at"] = now + float(tok_dict["expires_in"])
+        data["tokens"] = tok_dict
         self._write_store(data)
 
     def get_raw_tokens(self) -> Dict[str, Any]:
@@ -160,8 +201,12 @@ class FileTokenStorage(TokenStorage):
         return bool(isinstance(raw, dict) and raw.get("access_token"))
 
     def clear(self) -> None:
-        if self.path.exists():
-            self.path.unlink()
+        self._mem_cache = {}
+        try:
+            if self.path.exists():
+                self.path.unlink()
+        except OSError:
+            pass
 
 
 @dataclass
@@ -334,11 +379,22 @@ def _pick_parul_address(payload: Any) -> Tuple[Optional[str], Optional[str]]:
     return _format(candidates[0])
 
 
+MCP_PROVIDER_DB_KEY = "swiggy_food"
+
+
 class SwiggyFoodMCPClient:
     """Official Python MCP SDK client for Swiggy Food MCP over Streamable HTTP + OAuth 2.1 PKCE."""
 
-    def __init__(self, token_path: Path = DEFAULT_TOKEN_FILE) -> None:
+    def __init__(
+        self,
+        token_path: Path = DEFAULT_TOKEN_FILE,
+        use_db_persistence: Optional[bool] = None,
+    ) -> None:
         self.storage = FileTokenStorage(token_path)
+        self._use_db_persistence: bool = (
+            (token_path == DEFAULT_TOKEN_FILE) if use_db_persistence is None else use_db_persistence
+        )
+        self._db_bootstrapped: bool = False
         self._pending: Optional[PendingOAuthSession] = None
         self._tools: Dict[str, MCPToolSpec] = {}
         self._active_address: Optional[str] = None
@@ -352,6 +408,105 @@ class SwiggyFoodMCPClient:
         self._session_stack: Optional[AsyncExitStack] = None
         self._persistent_session: Optional[ClientSession] = None
         self._load_cached_metadata()
+
+    async def _persist_store_to_db(self, db: Optional[Any] = None) -> None:
+        if not self._use_db_persistence:
+            return
+        store = self.storage._read_store()
+        if not store.get("tokens"):
+            return
+        try:
+            from sqlalchemy import select
+            from app.core.database import AsyncSessionLocal
+            from app.models.domain import MCPToken
+
+            async def _upsert(session: Any) -> None:
+                row = (
+                    await session.execute(select(MCPToken).where(MCPToken.provider == MCP_PROVIDER_DB_KEY))
+                ).scalar_one_or_none()
+                if row is None:
+                    session.add(MCPToken(provider=MCP_PROVIDER_DB_KEY, token_json=store))
+                else:
+                    row.token_json = store
+                await session.commit()
+
+            if db is not None:
+                await _upsert(db)
+            else:
+                async with AsyncSessionLocal() as session:
+                    await _upsert(session)
+        except Exception as exc:
+            logger.debug("Skipping Postgres mcp_tokens upsert: %s", type(exc).__name__)
+
+    async def _delete_store_from_db(self, db: Optional[Any] = None) -> None:
+        if not self._use_db_persistence:
+            return
+        try:
+            from sqlalchemy import delete
+            from app.core.database import AsyncSessionLocal
+            from app.models.domain import MCPToken
+
+            async def _del(session: Any) -> None:
+                await session.execute(delete(MCPToken).where(MCPToken.provider == MCP_PROVIDER_DB_KEY))
+                await session.commit()
+
+            if db is not None:
+                await _del(db)
+            else:
+                async with AsyncSessionLocal() as session:
+                    await _del(session)
+        except Exception as exc:
+            logger.debug("Skipping Postgres mcp_tokens delete: %s", type(exc).__name__)
+
+    async def bootstrap_tokens_from_db(self, db: Optional[Any] = None) -> str:
+        """Load tokens in cloud-safe priority: 1) Postgres mcp_tokens, 2) SWIGGY_MCP_TOKEN_JSON env, 3) local file."""
+        self._db_bootstrapped = True
+        if self._use_db_persistence:
+            try:
+                from sqlalchemy import select
+                from app.core.database import AsyncSessionLocal
+                from app.models.domain import MCPToken
+
+                async def _fetch(session: Any) -> Optional[Dict[str, Any]]:
+                    row = (
+                        await session.execute(
+                            select(MCPToken).where(MCPToken.provider == MCP_PROVIDER_DB_KEY)
+                        )
+                    ).scalar_one_or_none()
+                    return row.token_json if (row and isinstance(row.token_json, dict)) else None
+
+                if db is not None:
+                    db_store = await _fetch(db)
+                else:
+                    async with AsyncSessionLocal() as session:
+                        db_store = await _fetch(session)
+
+                if db_store:
+                    norm = _normalize_store_payload(db_store)
+                    if isinstance(norm.get("tokens"), dict) and norm["tokens"].get("access_token"):
+                        self.storage.load_store_dict(norm, write_disk=False)
+                        self._load_cached_metadata()
+                        return "postgres"
+            except Exception as exc:
+                logger.debug("Postgres mcp_tokens read skipped: %s", type(exc).__name__)
+
+            env_raw = get_settings().SWIGGY_MCP_TOKEN_JSON.strip()
+            if env_raw:
+                try:
+                    parsed = json.loads(env_raw)
+                    norm = _normalize_store_payload(parsed)
+                    if isinstance(norm.get("tokens"), dict) and norm["tokens"].get("access_token"):
+                        self.storage.load_store_dict(norm, write_disk=False)
+                        self._load_cached_metadata()
+                        await self._persist_store_to_db(db=db)
+                        return "env_seeded"
+                except Exception as exc:
+                    logger.warning("Invalid SWIGGY_MCP_TOKEN_JSON ignored (%s)", type(exc).__name__)
+
+        if self.storage.has_tokens():
+            self._load_cached_metadata()
+            return "local_file"
+        return "none"
 
     def cooldown_seconds_remaining(self) -> int:
         remaining = self._cooldown_until - time.monotonic()
@@ -533,13 +688,16 @@ class SwiggyFoodMCPClient:
             self._pending.callback_future.set_result(
                 AuthorizationCodeResult(code=code, state=state, iss=iss)
             )
-        return await asyncio.wait_for(self._pending.done_future, timeout=25.0)
+        status = await asyncio.wait_for(self._pending.done_future, timeout=25.0)
+        await self._persist_store_to_db()
+        return status
 
     async def disconnect(self) -> Dict[str, Any]:
         if self._pending and self._pending.task and not self._pending.task.done():
             self._pending.task.cancel()
         self._pending = None
         await self.close_session()
+        await self._delete_store_from_db()
         self.storage.clear()
         self._tools.clear()
         self._active_address = None
@@ -573,9 +731,14 @@ class SwiggyFoodMCPClient:
                 if isinstance(payload, dict) and payload.get("access_token"):
                     merged = dict(raw)
                     merged.update(payload)
+                    if isinstance(payload.get("expires_in"), (int, float)):
+                        merged["expires_at"] = time.time() + float(payload["expires_in"])
+                    else:
+                        merged.pop("expires_at", None)
                     if not merged.get("refresh_token"):
                         merged["refresh_token"] = refresh_tok
                     await self.storage.set_tokens(merged)
+                    await self._persist_store_to_db()
                     self._reauth_required = False
                     self._last_error = None
                     logger.info("Swiggy MCP access_token refreshed cleanly via refresh_token")
@@ -598,19 +761,23 @@ class SwiggyFoodMCPClient:
         if static_token:
             return static_token
 
+        if not self._db_bootstrapped and self._use_db_persistence:
+            await self.bootstrap_tokens_from_db()
+
         raw = self.storage.get_raw_tokens()
         access_tok = raw.get("access_token")
         if not access_tok:
             return None
 
+        expires_at = raw.get("expires_at")
         expires_in = raw.get("expires_in")
         obtained_at = self.storage.get_token_obtained_at()
-        is_expiring = (
-            isinstance(expires_in, (int, float))
-            and expires_in > 0
-            and obtained_at > 0
-            and time.time() >= obtained_at + float(expires_in) - 120.0
-        )
+        is_expiring = False
+        if isinstance(expires_at, (int, float)) and expires_at > 0:
+            is_expiring = time.time() >= float(expires_at) - 60.0
+        elif isinstance(expires_in, (int, float)) and expires_in > 0 and obtained_at > 0:
+            is_expiring = time.time() >= obtained_at + float(expires_in) - 60.0
+
         if (force_refresh or is_expiring) and raw.get("refresh_token"):
             if await self.refresh_access_token():
                 access_tok = self.storage.get_raw_tokens().get("access_token")

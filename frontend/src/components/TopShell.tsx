@@ -3,6 +3,7 @@ import { NavLink, useLocation, useNavigate } from "react-router-dom";
 import {
   BarChart3,
   Clock,
+  Loader2,
   MapPin,
   Moon,
   QrCode,
@@ -10,7 +11,12 @@ import {
   Sparkles,
   Sun,
 } from "lucide-react";
-import { isDemoModeActive, subscribeDemoMode } from "../api/client";
+import {
+  isBackendWaking,
+  isDemoModeActive,
+  subscribeBackendWaking,
+  subscribeDemoMode,
+} from "../api/client";
 import type { CampusPod } from "../api/types";
 import { useTheme } from "../hooks/useTheme";
 import { SwiggyMcpBadge } from "./SwiggyMcpBadge";
@@ -32,11 +38,17 @@ export const TopShell: React.FC<TopShellProps> = ({
   const navigate = useNavigate();
   const isOpsMode = location.pathname.startsWith("/ops");
   const [demoActive, setDemoActive] = useState<boolean>(() => isDemoModeActive());
+  const [backendWaking, setBackendWaking] = useState<boolean>(() => isBackendWaking());
   const { isDark, toggleThemeWithWipe } = useTheme();
 
   useEffect(() => {
     setDemoActive(isDemoModeActive());
     return subscribeDemoMode(setDemoActive);
+  }, []);
+
+  useEffect(() => {
+    setBackendWaking(isBackendWaking());
+    return subscribeBackendWaking(setBackendWaking);
   }, []);
 
   const studentNav = [
@@ -192,6 +204,15 @@ export const TopShell: React.FC<TopShellProps> = ({
           </div>
         </div>
       </div>
+
+      {backendWaking && !demoActive && (
+        <div className="border-t border-amber-200 bg-amber-50 px-4 py-2 text-center text-xs font-bold text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/15 dark:text-amber-200">
+          <span className="inline-flex items-center gap-2">
+            <Loader2 className="h-3.5 w-3.5 animate-spin text-[#FC8019]" />
+            Waking up backend server… (free-tier cold start may take a few seconds)
+          </span>
+        </div>
+      )}
     </header>
   );
 };
